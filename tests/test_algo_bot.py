@@ -122,6 +122,11 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual(strategy.index_exit(trade, wide, 25160, self.now, self.settings),
                          ("stop-loss", 25000))
 
+    def test_target_cannot_be_changed_from_three_times_the_risk(self):
+        settings = strategy.clean_settings({**strategy.DEFAULTS, "target_ratio": 1})
+        self.assertNotIn("target_ratio", settings)
+        self.assertEqual(strategy.target_price("buy", 100, 90), 130)
+
     def test_settings_are_checked(self):
         for bad in ({"lots": 0}, {"exit_time": "16:00"}, {"buffer_percent": "nan"}):
             with self.assertRaises(ValueError):
@@ -390,15 +395,16 @@ def past_days(count, after, end=None):
 
 class TuneTests(unittest.TestCase):
     CURRENT = dict(strategy.DEFAULTS)
-    SMALL_TARGET = {**strategy.DEFAULTS, "target_ratio": 1.0}
+    # A 50 point stop puts the 1:3 target 150 points away.
+    NEAR_TARGET = {**strategy.DEFAULTS, "stop_type": "points", "stop_points": 50.0}
 
     def run_tune(self, candles):
-        return tune.tune(candles, self.CURRENT, [self.SMALL_TARGET])
+        return tune.tune(candles, self.CURRENT, [self.NEAR_TARGET])
 
     def test_a_day_is_scored_like_the_live_rules(self):
-        # Entry 25160, stop 25000, so 1:1 is 25320.
-        self.assertEqual(tune.day_points(past_days(1, 25400), self.SMALL_TARGET), 158.5)
-        self.assertEqual(tune.day_points(past_days(1, 24900), self.SMALL_TARGET), -161.5)
+        # Entry 25160, stop 25110, so the 1:3 target is 25310.
+        self.assertEqual(tune.day_points(past_days(1, 25400), self.NEAR_TARGET), 148.5)
+        self.assertEqual(tune.day_points(past_days(1, 24900), self.NEAR_TARGET), -51.5)
 
     def test_exit_time_uses_the_price_then(self):
         self.assertEqual(tune.day_points(past_days(1, 25200), self.CURRENT), 38.5)
@@ -406,7 +412,7 @@ class TuneTests(unittest.TestCase):
     def test_recommends_what_also_works_on_recent_days(self):
         # The near target is reached, then the price falls back.
         result = self.run_tune(past_days(60, 25400, end=25100))
-        self.assertEqual(result["recommended"]["target_ratio"], 1.0)
+        self.assertEqual(result["recommended"]["stop_type"], "points")
         self.assertEqual(result["current"]["settings"], self.CURRENT)
 
     def test_no_recommendation_when_recent_days_lose(self):

@@ -19,15 +19,14 @@ GRID = {
     "range_minutes": (15, 30, 45, 60),
     "buffer_percent": (0.0, 10.0, 20.0, 30.0, 40.0, 50.0),
     "stop": (("range", 50.0), ("middle", 50.0), ("points", 30.0), ("points", 60.0)),
-    "target_ratio": (1.0, 1.5, 2.0, 3.0),
     "exit_time": ("14:30", "15:15", "15:25"),
 }
 
 
 def combinations(current: dict):
-    for minutes, buffer, (stop, points), ratio, leave in product(*GRID.values()):
+    for minutes, buffer, (stop, points), leave in product(*GRID.values()):
         yield {**current, "range_minutes": minutes, "buffer_percent": buffer,
-               "stop_type": stop, "stop_points": points, "target_ratio": ratio,
+               "stop_type": stop, "stop_points": points,
                "exit_time": leave}
 
 
