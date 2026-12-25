@@ -30,7 +30,7 @@ It starts in **paper** mode every time.
 **Rules**
 
 1. 1-minute candles of the Nifty 50 index.
-2. Opening range: 9:15 to 9:30.
+2. Opening range: 9:15 to 9:45.
 3. Buy line = high + 40% of the range. Sell line = low - 40% of the range.
 4. A candle must close beyond a line; entry is at the next candle's open.
 5. Stop = other side of the range, fixed. Target = 3 x the index risk (adjustable).
