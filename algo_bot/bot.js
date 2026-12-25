@@ -88,7 +88,34 @@ function render() {
       `Target ${money(trade.target)}`);
   }
   $("levels").textContent = parts.join("  ·  ") || "Waiting for the opening range.";
+  renderTune(open);
   draw();
+}
+
+function tuneRow(name, row) {
+  const s = row.settings;
+  const tr = document.createElement("tr");
+  const stop = { range: "Other side", middle: "Middle" }[s.stop_type] ?? `${s.stop_points} points`;
+  tr.append(cell(name), cell(s.range_minutes), cell(s.buffer_percent), cell(stop),
+    cell(`1:${s.target_ratio}`), cell(s.exit_time),
+    cell(row.train.trades), cell(money(row.train.points), tone(row.train.points)),
+    cell(row.test.trades), cell(money(row.test.points), tone(row.test.points)));
+  return tr;
+}
+
+function renderTune(tradeOpen) {
+  const tune = state.tune;
+  if (!tune) return;
+  const result = tune.result;
+  $("tune").disabled = tune.status === "running" || tradeOpen || !state.logged_in;
+  $("tune-note").textContent = tune.status === "done" ? result.verdict : tune.message;
+  $("tune-table").hidden = !result;
+  $("apply").hidden = !result?.recommended;
+  $("apply").disabled = tradeOpen;
+  if (!result) return;
+  $("tune-rows").replaceChildren(
+    tuneRow("Your settings", result.current),
+    ...result.best.map((row, i) => tuneRow(i ? `Runner-up ${i}` : "Best on older data", row)));
 }
 
 function draw() {
@@ -111,7 +138,7 @@ function draw() {
   if (box) lines.push(["Buy line", box.buy, "#22c7a9"], ["Sell line", box.sell, "#ff6b6b"]);
   if (trade) {
     lines.push(["Entry", trade.entry, "#e8ecf6"], ["Stop", trade.stop, "#ff9f43"],
-      ["Target 1:3", trade.target, "#c792ea"]);
+      [`Target 1:${trade.ratio ?? 3}`, trade.target, "#c792ea"]);
   }
   const values = [...candles.flatMap((c) => [c[2], c[3]]), ...lines.map((l) => l[1])];
   const high = Math.max(...values);
@@ -180,6 +207,28 @@ $("exit").addEventListener("click", async () => {
   if (!window.confirm("Close the open trade now?")) return;
   try {
     await post("/api/exit", {});
+  } catch (error) {
+    window.alert(error.message);
+  }
+});
+
+$("tune").addEventListener("click", async () => {
+  try {
+    await post("/api/tune", {});
+  } catch (error) {
+    window.alert(error.message);
+  }
+});
+
+$("apply").addEventListener("click", async () => {
+  const best = state.tune.result.recommended;
+  if (!window.confirm("Replace your range, buffer, stop, target and exit time with the recommended ones?")) return;
+  // Lots and expiry stay as they are.
+  const settings = { ...best, lots: state.settings.lots, expiry: state.settings.expiry };
+  try {
+    await post("/api/settings", settings);
+    formLoaded = false; // show the new values in the form
+    $("saved").textContent = "Recommended settings saved.";
   } catch (error) {
     window.alert(error.message);
   }

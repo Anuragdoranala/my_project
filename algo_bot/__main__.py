@@ -18,6 +18,7 @@ from market import Market, SessionExpired
 
 from .broker import Broker
 from .engine import Engine
+from .tune import Tuner
 
 FOLDER = Path(__file__).resolve().parent
 FILES = {
@@ -36,6 +37,7 @@ class BotHandler(RequestHandler):
                 return
             state = self.server.engine.snapshot()
             state["logged_in"] = self.server.service.market is not None
+            state["tune"] = self.server.tuner.state()
             self._send_json(200, state)
         elif path in FILES:
             filename, content_type = FILES[path]
@@ -50,7 +52,7 @@ class BotHandler(RequestHandler):
             super().do_GET()  # the login page and its files
 
     def do_POST(self) -> None:
-        if self.path not in ("/api/settings", "/api/mode", "/api/exit"):
+        if self.path not in ("/api/settings", "/api/mode", "/api/exit", "/api/tune"):
             super().do_POST()  # login
             return
         if (self.headers.get("Origin") != LOCAL_ORIGIN
@@ -72,6 +74,13 @@ class BotHandler(RequestHandler):
                 if body.get("mode") == "live" and self.server.service.market is None:
                     raise ValueError("Log in to FYERS first.")
                 engine.set_mode(body.get("mode"), body.get("confirm", ""))
+            elif self.path == "/api/tune":
+                market = self.server.service.market
+                if market is None:
+                    raise ValueError("Log in to FYERS first.")
+                if engine.open_trade:
+                    raise ValueError("Wait until the open trade is closed.")
+                self.server.tuner.start(market, dict(engine.settings))
             else:
                 engine.exit_now()
         except ValueError as error:
@@ -84,6 +93,7 @@ class BotServer(LocalHTTPServer):
     def __init__(self, address, service, engine: Engine) -> None:
         super().__init__(address, service)
         self.engine = engine
+        self.tuner = Tuner()
         self.RequestHandlerClass = BotHandler
 
 

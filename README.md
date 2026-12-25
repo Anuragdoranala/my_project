@@ -33,7 +33,7 @@ It starts in **paper** mode every time.
 2. Opening range: 9:15 to 9:30.
 3. Buy line = high + 40% of the range. Sell line = low - 40% of the range.
 4. A candle must close beyond a line; entry is at the next candle's open.
-5. Stop = other side of the range, fixed. Target = 3 x the index risk.
+5. Stop = other side of the range, fixed. Target = 3 x the index risk (adjustable).
 6. One trade a day, none from 3:00 PM.
 7. Exit at stop, target or 3:15 PM.
 8. 1.5 points cost per trade.
@@ -48,6 +48,14 @@ Buy signals buy the at-the-money Call, sell signals the Put.
   Paper mode is restored on restart, but an open live trade is still exited with real orders.
 - Exits happen only while the app is running and logged in. Keep the computer awake.
 - Stops are watched by the bot; no stop order rests at the exchange.
+
+**Auto-tune**
+
+The dashboard button tests 1,152 setting combinations on the past year of index candles.
+The best one is picked on the older 70% of days and checked on the newest 30%. It is
+recommended only if it still makes money there and beats your settings. You approve it
+before anything changes. It measures index points, not option profit, and assumes
+every order fills at the level.
 
 **Before going live**
 
