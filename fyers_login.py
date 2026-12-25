@@ -1,0 +1,248 @@
+import json
+import os
+import secrets
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+from dotenv import load_dotenv
+from fyers_apiv3 import fyersModel
+
+from market import Market
+
+
+BIND_HOST = "127.0.0.1"
+APP_HOST = "localhost"
+PORT = 5000
+MAX_REQUEST_SIZE = 8192
+PROJECT_DIR = Path(__file__).resolve().parent
+LOCAL_ORIGIN = f"http://{APP_HOST}:{PORT}"
+
+
+class FyersLogin:
+    def __init__(self) -> None:
+        load_dotenv(PROJECT_DIR / ".env")
+        self.client_id = os.getenv("FYERS_APP_ID", "").strip()
+        self.secret_key = os.getenv("FYERS_APP_SECRET", "").strip()
+        self.redirect_uri = os.getenv("FYERS_REDIRECT_URI", "").strip()
+        self.session = None
+        self.state = None
+        self.market = None  # set after login; kept in memory only
+
+        if not self.client_id or not self.secret_key or not self.redirect_uri:
+            raise SystemExit(
+                "Set FYERS_APP_ID, FYERS_APP_SECRET, and FYERS_REDIRECT_URI in .env."
+            )
+        if self.redirect_uri != f"{LOCAL_ORIGIN}/":
+            raise SystemExit(
+                f"Set FYERS_REDIRECT_URI to {LOCAL_ORIGIN}/ and register that exact "
+                "redirect URI in your FYERS app."
+            )
+
+    def start(self) -> str:
+        state = secrets.token_urlsafe(24)
+        session = fyersModel.SessionModel(
+            client_id=self.client_id,
+            secret_key=self.secret_key,
+            redirect_uri=self.redirect_uri,
+            response_type="code",
+            state=state,
+            grant_type="authorization_code",
+        )
+        login_url = session.generate_authcode()
+        if not isinstance(login_url, str) or not login_url.startswith("https://"):
+            raise RuntimeError("FYERS did not return a valid login URL.")
+
+        self.session = session
+        self.state = state
+        return login_url
+
+    def complete(self, redirected_url: str) -> None:
+        if self.session is None or self.state is None:
+            raise ValueError("Start a FYERS login before submitting the redirect URL.")
+
+        query = parse_qs(urlparse(redirected_url).query)
+        auth_code = query.get("auth_code", [""])[0]
+        returned_state = query.get("state", [""])[0]
+        if not auth_code:
+            raise ValueError("The URL does not contain an auth_code.")
+        if returned_state != self.state:
+            raise ValueError("The returned state did not match; login was stopped.")
+
+        session = self.session
+        self.session = None
+        self.state = None
+        session.set_token(auth_code)
+        response = session.generate_token()
+        if (
+            not isinstance(response, dict)
+            or response.get("s") != "ok"
+            or not response.get("access_token")
+        ):
+            message = (
+                response.get("message", "Unexpected response")
+                if isinstance(response, dict)
+                else "Unexpected response"
+            )
+            raise ValueError(f"FYERS token generation failed: {message}")
+        self.market = Market.connect(self.client_id, response["access_token"])
+
+
+class LocalHTTPServer(ThreadingHTTPServer):
+    # On Windows, address reuse lets a second copy share the port unnoticed.
+    allow_reuse_address = os.name != "nt"
+
+    def __init__(self, address: tuple[str, int], service: FyersLogin) -> None:
+        self.service = service
+        super().__init__(address, RequestHandler)
+
+
+class RequestHandler(BaseHTTPRequestHandler):
+    server: LocalHTTPServer
+
+    def do_GET(self) -> None:
+        url = urlparse(self.path)
+        path = url.path
+        if path.startswith("/api/"):
+            self._get_data(path, parse_qs(url.query))
+            return
+        files = {
+            "/": ("index.html", "text/html; charset=utf-8"),
+            "/style.css": ("style.css", "text/css; charset=utf-8"),
+            "/app.js": ("app.js", "text/javascript; charset=utf-8"),
+            "/dashboard": ("dashboard.html", "text/html; charset=utf-8"),
+            "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
+            "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+        }
+        if path not in files:
+            self.send_error(404)
+            return
+
+        filename, content_type = files[path]
+        content = (PROJECT_DIR / filename).read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def _get_data(self, path: str, query: dict[str, list[str]]) -> None:
+        # The Host check stops other websites reaching this data through DNS tricks.
+        if self.headers.get("Host") != f"{APP_HOST}:{PORT}":
+            self._send_json(403, {"error": "Request must come from this local app."})
+            return
+        market = self.server.service.market
+        if market is None:
+            self._send_json(401, {"error": "Log in to FYERS first."})
+            return
+
+        def value(name: str) -> str:
+            return query.get(name, [""])[0]
+
+        symbols = [s for s in value("symbols").split(",") if s]
+        try:
+            if path == "/api/stocks":
+                result = market.stocks(value("list"), value("search"))
+            elif path == "/api/quotes":
+                result = market.quotes(symbols)
+            elif path == "/api/history":
+                since = int(value("since")) if value("since") else None
+                candles = market.candles(value("symbol"), value("timeframe"), since)
+                result = {"candles": candles}
+            elif path == "/api/scan":
+                result = market.scan(symbols)
+            else:
+                self._send_json(404, {"error": "Unknown local app action."})
+                return
+        except ValueError as error:
+            self._send_json(400, {"error": str(error)})
+            return
+        except OSError:
+            self._send_json(502, {"error": "Could not reach FYERS. Check your internet."})
+            return
+        self._send_json(200, result)
+
+    def do_POST(self) -> None:
+        if (
+            self.headers.get("Origin") != LOCAL_ORIGIN
+            or self.headers.get("Host") != f"{APP_HOST}:{PORT}"
+        ):
+            self._send_json(403, {"error": "Request must come from this local app."})
+            return
+
+        if self.headers.get_content_type() != "application/json":
+            self._send_json(415, {"error": "Expected a JSON request."})
+            return
+
+        try:
+            content_length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            self._send_json(400, {"error": "Invalid request length."})
+            return
+        if content_length <= 0 or content_length > MAX_REQUEST_SIZE:
+            self._send_json(413, {"error": "Invalid request size."})
+            return
+
+        try:
+            body = json.loads(self.rfile.read(content_length))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            self._send_json(400, {"error": "Invalid JSON request."})
+            return
+        if not isinstance(body, dict):
+            self._send_json(400, {"error": "Invalid request data."})
+            return
+
+        if self.path == "/api/login":
+            try:
+                login_url = self.server.service.start()
+            except RuntimeError as error:
+                self._send_json(502, {"error": str(error)})
+                return
+            self._send_json(200, {"login_url": login_url})
+            return
+
+        if self.path == "/api/complete":
+            redirected_url = body.get("redirected_url")
+            if not isinstance(redirected_url, str):
+                self._send_json(400, {"error": "Paste the full redirected URL."})
+                return
+            try:
+                self.server.service.complete(redirected_url.strip())
+            except ValueError as error:
+                self._send_json(400, {"error": str(error)})
+                return
+            except OSError:
+                self._send_json(502, {"error": "Could not reach FYERS. Try logging in again."})
+                return
+            self._send_json(200, {"message": "FYERS login successful."})
+            return
+
+        self._send_json(404, {"error": "Unknown local app action."})
+
+    def _send_json(self, status: int, data: dict) -> None:
+        content = json.dumps(data).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(content)
+
+    def log_message(self, format: str, *args: object) -> None:
+        return
+
+
+def main() -> None:
+    service = FyersLogin()
+    server = LocalHTTPServer((BIND_HOST, PORT), service)
+    app_url = f"{LOCAL_ORIGIN}/"
+    print(f"Local FYERS login app running at {app_url}")
+    print("Keep this terminal open. Press Ctrl+C to stop the server.")
+    webbrowser.open(app_url)
+    server.serve_forever()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>FYERS Login</title>
+    <link rel="stylesheet" href="style.css" />
+    <script src="app.js" defer></script>
+  </head>
+  <body>
+    <main class="card">
+      <div class="mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24">
+          <path d="M3 17l6-6 4 4 8-8" />
+          <path d="M15 7h6v6" />
+        </svg>
+      </div>
+
+      <h1>Welcome</h1>
+      <p class="subtitle">Sign in to connect your FYERS account</p>
+
+      <button id="login-command-button" type="button">Log in to FYERS</button>
+
+      <p id="login-status" role="status" aria-live="polite">Ready to connect</p>
+
+      <a id="login-link" hidden target="_blank" rel="noopener noreferrer">
+        Login tab didn't open? Open it here
+      </a>
+    </main>
+  </body>
+</html>

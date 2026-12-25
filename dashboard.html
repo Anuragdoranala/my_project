@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Market Dashboard</title>
+    <link rel="stylesheet" href="dashboard.css" />
+    <script src="dashboard.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <strong class="brand">Market Dashboard</strong>
+      <span id="updated" class="muted"></span>
+      <span id="message" role="status" aria-live="polite"></span>
+    </header>
+
+    <nav id="indices" aria-label="Indices"></nav>
+
+    <main>
+      <aside class="panel">
+        <div class="tabs" role="group" aria-label="Exchange">
+          <button type="button" data-exchange="NSE" aria-pressed="true">NSE</button>
+          <button type="button" data-exchange="BSE" aria-pressed="false">BSE</button>
+        </div>
+        <select id="list" aria-label="Index"></select>
+        <input id="search" type="search" placeholder="Search stock" aria-label="Search stock" />
+        <div id="count" class="muted"></div>
+        <ul id="stocks" class="rows"></ul>
+      </aside>
+
+      <section class="panel chart-panel">
+        <div class="chart-head">
+          <div>
+            <h1 id="title">Select a stock</h1>
+            <div id="subtitle" class="muted"></div>
+          </div>
+          <div class="tabs" role="group" aria-label="Timeframe">
+            <button type="button" data-timeframe="1" aria-pressed="false">1m</button>
+            <button type="button" data-timeframe="3" aria-pressed="false">3m</button>
+            <button type="button" data-timeframe="5" aria-pressed="false">5m</button>
+            <button type="button" data-timeframe="10" aria-pressed="false">10m</button>
+            <button type="button" data-timeframe="15" aria-pressed="false">15m</button>
+            <button type="button" data-timeframe="30" aria-pressed="false">30m</button>
+            <button type="button" data-timeframe="60" aria-pressed="false">1h</button>
+            <button type="button" data-timeframe="120" aria-pressed="false">2h</button>
+            <button type="button" data-timeframe="240" aria-pressed="false">4h</button>
+            <button type="button" data-timeframe="D" aria-pressed="true">1D</button>
+            <button type="button" data-timeframe="W" aria-pressed="false">1W</button>
+            <button type="button" data-timeframe="M" aria-pressed="false" title="1 month">1Mo</button>
+          </div>
+        </div>
+        <div class="indicators muted">
+          <label><input id="sma" type="checkbox" checked /> <span class="sma">SMA 20</span></label>
+          <label><input id="ema" type="checkbox" checked /> <span class="ema">EMA 50</span></label>
+          <label><input id="rsi" type="checkbox" checked /> <span class="rsi">RSI 14</span></label>
+          <label>Go to date <input id="goto" type="date" /></label>
+          <span>Scroll to zoom, drag to see older candles</span>
+        </div>
+        <div id="ohlc" class="muted">&nbsp;</div>
+        <div class="chart-box">
+          <canvas id="chart" aria-label="Candlestick chart"></canvas>
+          <p id="chart-empty" class="muted">No chart data yet</p>
+        </div>
+      </section>
+
+      <aside class="panel">
+        <h2>Scanner</h2>
+        <select id="scan-type" aria-label="Scan type">
+          <option value="breakout">20-day breakout</option>
+          <option value="cross">Crossed above 20-day average</option>
+          <option value="oversold">RSI oversold (below 30)</option>
+          <option value="overbought">RSI overbought (above 70)</option>
+          <option value="volume">Volume spike (2x average)</option>
+          <option value="gainers">Gainers (up 2% or more)</option>
+          <option value="losers">Losers (down 2% or more)</option>
+        </select>
+        <button id="scan" type="button" class="primary">Run scan</button>
+        <div id="scan-note" class="muted">Scans the stocks shown on the left, using daily candles.</div>
+        <ul id="results" class="rows"></ul>
+      </aside>
+    </main>
+  </body>
+</html>
