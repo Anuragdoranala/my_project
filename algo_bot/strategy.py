@@ -1,8 +1,8 @@
 """The trading rules as plain functions. Candle: [time, open, high, low, close, ...]."""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
-from market import IST
+IST = timezone(timedelta(hours=5, minutes=30))
 
 MARKET_OPEN = "09:15"
 LAST_ENTRY = "15:00"  # rule 6
