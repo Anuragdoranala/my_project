@@ -20,6 +20,41 @@ The access token stays in memory only, so log in again after a restart or when i
 - Scanner: breakouts, averages, trend, RSI, MACD, Bollinger, volume and movers, with CSV download
 - Keys on the chart: left/right to move, +/- to zoom
 
+## algo_bot: Nifty opening range breakout
+
+    python -m algo_bot
+
+Uses the same `.env` and login, on the same port, so stop the dashboard first.
+It starts in **paper** mode every time.
+
+**Rules**
+
+1. 1-minute candles of the Nifty 50 index.
+2. Opening range: 9:15 to 9:30.
+3. Buy line = high + 40% of the range. Sell line = low - 40% of the range.
+4. A candle must close beyond a line; entry is at the next candle's open.
+5. Stop = other side of the range, fixed. Target = 3 x the index risk.
+6. One trade a day, none from 3:00 PM.
+7. Exit at stop, target or 3:15 PM.
+8. 1.5 points cost per trade.
+
+Buy signals buy the at-the-money Call, sell signals the Put.
+
+**How it behaves**
+
+- If it starts after the day's breakout, or sees it more than 20 seconds late, it does not trade.
+- If one candle touches both stop and target, the stop is assumed to come first.
+- The open trade is saved in `algo_bot/data/`, so a restart carries on with it.
+  Paper mode is restored on restart, but an open live trade is still exited with real orders.
+- Exits happen only while the app is running and logged in. Keep the computer awake.
+- Stops are watched by the bot; no stop order rests at the exchange.
+
+**Before going live**
+
+- FYERS accepts API orders only from a static IP registered for your app.
+- Market orders become price-protected orders and can stay unfilled.
+- Paper trade for several days and compare with your chart.
+
 ## Tests
 
     python -m unittest discover -s tests -t .

@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>algo_bot · Nifty ORB</title>
+  <link rel="stylesheet" href="/bot.css">
+  <script src="/bot.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>Nifty ORB bot</h1>
+    <span id="status" class="pill">waiting</span>
+    <span id="price"></span>
+    <label class="switch">
+      <input type="checkbox" id="live" role="switch">
+      <span id="mode">PAPER</span>
+    </label>
+  </header>
+  <p id="alert" role="alert"></p>
+  <main>
+    <section class="wide">
+      <canvas id="chart" aria-label="Nifty 1 minute chart with range, lines, entry, stop and target"></canvas>
+      <p id="levels" class="muted"></p>
+    </section>
+    <section>
+      <h2>Option</h2>
+      <p id="option" class="muted">Nothing bought yet.</p>
+      <button type="button" id="exit" hidden>Exit now</button>
+      <h2>Settings</h2>
+      <form id="settings">
+        <label>Opening range (minutes from 9:15) <input name="range_minutes" type="number" min="1" max="240" required></label>
+        <label>Buffer (% of range) <input name="buffer_percent" type="number" min="0" max="200" step="any" required></label>
+        <label>Stop-loss
+          <select name="stop_type">
+            <option value="range">Other side of the range</option>
+            <option value="middle">Middle of the range</option>
+            <option value="points">Fixed index points</option>
+          </select>
+        </label>
+        <label>Stop points (fixed points only) <input name="stop_points" type="number" min="1" max="1000" step="any" required></label>
+        <label>Exit time (IST) <input name="exit_time" type="time" min="09:16" max="15:25" required></label>
+        <label>Lots <input name="lots" type="number" min="1" max="50" required></label>
+        <label>Expiry
+          <select name="expiry">
+            <option value="current">This week</option>
+            <option value="next">Next week</option>
+          </select>
+        </label>
+        <button type="submit">Save settings</button>
+        <span id="saved" role="status"></span>
+      </form>
+    </section>
+    <section class="full">
+      <h2>Today's trades</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Time</th><th>Mode</th><th>Side</th><th>Option</th><th>Qty</th><th>Bought</th><th>Sold</th><th>Exit reason</th><th>Index points</th><th>P&amp;L (₹)</th></tr></thead>
+          <tbody id="trades"></tbody>
+          <tfoot><tr><th colspan="9">Total for the day</th><th id="total">0.00</th></tr></tfoot>
+        </table>
+      </div>
+      <p class="muted">P&amp;L takes off 1.5 points per trade. Brokerage and taxes beyond that are not included.</p>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,25 @@
+body { margin: 0; background: #0b1020; color: #e8ecf6; font: 15px "Segoe UI", sans-serif; }
+header { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 12px 20px; border-bottom: 1px solid #232c47; }
+h1 { font-size: 20px; margin: 0; }
+h2 { font-size: 16px; }
+.pill { padding: 4px 12px; border-radius: 99px; background: #232c47; text-transform: uppercase; font-weight: 600; }
+.pill.buy { background: #137a67; }
+.pill.sell, .pill.stopped { background: #a23a3a; }
+.switch { margin-left: auto; font-weight: 700; cursor: pointer; }
+body.live header { background: #5a1d1d; }
+#alert { margin: 0; padding: 0 20px; color: #ffc857; }
+main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap: 12px; padding: 12px; }
+section { background: #141a2e; border: 1px solid #232c47; border-radius: 10px; padding: 12px; }
+.full { grid-column: 1 / -1; }
+canvas { width: 100%; height: 460px; display: block; }
+.muted { color: #9aa6bf; }
+form label { display: block; margin-bottom: 8px; }
+input:not([type=checkbox]), select { display: block; width: 100%; box-sizing: border-box; margin-top: 2px; padding: 6px; background: #0b1020; color: inherit; border: 1px solid #38446b; border-radius: 6px; }
+button { padding: 8px 16px; border: 0; border-radius: 6px; background: #4f7cff; color: #fff; cursor: pointer; }
+#exit { background: #c94b4b; }
+.scroll { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid #232c47; white-space: nowrap; }
+.up { color: #22c7a9; }
+.down { color: #ff6b6b; }
+@media (max-width: 800px) { main { grid-template-columns: minmax(0, 1fr); } }
