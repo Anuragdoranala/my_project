@@ -10,6 +10,8 @@ from pathlib import Path
 import requests
 from fyers_apiv3 import fyersModel
 
+from cache import CandleCache
+
 IST = timezone(timedelta(hours=5, minutes=30))
 SYMBOL_URL = "https://public.fyers.in/sym_details/{}_CM.csv"
 
@@ -45,8 +47,9 @@ TIMEFRAMES = {
 
 
 class Market:
-    def __init__(self, client) -> None:
+    def __init__(self, client, cache: CandleCache | None = None) -> None:
         self.client = client
+        self.cache = cache
         self.lock = threading.Lock()
         self.symbol_lock = threading.Lock()
         self.last_call = 0.0
@@ -58,11 +61,10 @@ class Market:
         # The SDK writes request logs; keep them out of the project folder.
         log_dir = Path(tempfile.gettempdir()) / "fyers_dashboard_logs"
         log_dir.mkdir(exist_ok=True)
-        return cls(
-            fyersModel.FyersModel(
-                client_id=client_id, token=token, is_async=False, log_path=str(log_dir)
-            )
+        client = fyersModel.FyersModel(
+            client_id=client_id, token=token, is_async=False, log_path=str(log_dir)
         )
+        return cls(client, CandleCache(Path(__file__).with_name("market_cache.db")))
 
     def _call(self, method: str, data: dict) -> dict:
         with self.lock:
@@ -130,11 +132,24 @@ class Market:
         start = today - timedelta(days=days)
         if since is not None:
             start = max(start, datetime.fromtimestamp(since, IST).date())
+        # Refreshes of the latest candles go straight to FYERS.
+        refresh = since is not None and since > time.time() - 30 * 86400
+        if self.cache and not refresh:
+            found = self._cached(symbol, resolution, start, today)
+        else:
+            found = self._download(symbol, resolution, start, today)
+        if since is not None:
+            found = {key: candle for key, candle in found.items() if key >= since}
+        candles = [found[key] for key in sorted(found)]
+        # Weekly and monthly candles are built from the daily ones.
+        return combine(candles, timeframe) if timeframe in ("W", "M") else candles
+
+    def _download(self, symbol: str, resolution: str, start: date, end: date) -> dict:
         # FYERS allows 100 days per intraday request and 366 per daily request.
         longest = 366 if resolution == "D" else 100
         found = {}
-        while start <= today:
-            end = min(today, start + timedelta(days=longest - 1))
+        while start <= end:
+            last = min(end, start + timedelta(days=longest - 1))
             response = self._call(
                 "history",
                 {
@@ -142,17 +157,40 @@ class Market:
                     "resolution": resolution,
                     "date_format": "1",
                     "range_from": str(start),
-                    "range_to": str(end),
+                    "range_to": str(last),
                     "cont_flag": "1",
                 },
             )
             for candle in response.get("candles", []):
-                if since is None or candle[0] >= since:
-                    found[candle[0]] = candle
-            start = end + timedelta(days=1)
-        candles = [found[key] for key in sorted(found)]
-        # Weekly and monthly candles are built from the daily ones.
-        return combine(candles, timeframe) if timeframe in ("W", "M") else candles
+                found[candle[0]] = candle
+            start = last + timedelta(days=1)
+        return found
+
+    def _cached(self, symbol: str, resolution: str, start: date, today: date) -> dict:
+        series = f"{symbol}|{resolution}"
+
+        def stamp(day: date) -> int:
+            return int(datetime(day.year, day.month, day.day, tzinfo=IST).timestamp())
+
+        covered = self.cache.coverage(series)
+        if covered and covered[0] <= start:
+            # Download only what is new, overlapping a few days to check the saved data.
+            begin = max(covered[0], covered[1] - timedelta(days=10))
+            fresh = self._download(symbol, resolution, begin, today)
+            saved = self.cache.read(series, stamp(begin))
+            finished = [
+                key for key in fresh.keys() & saved.keys() if key < stamp(covered[1])
+            ]
+            # A split or bonus rewrites past prices; then everything is downloaded again.
+            if (finished or not saved) and all(
+                fresh[key][1:5] == saved[key][1:5] for key in finished
+            ):
+                self.cache.write(series, fresh, covered[0], today)
+                return self.cache.read(series, stamp(start))
+
+        found = self._download(symbol, resolution, start, today)
+        self.cache.write(series, found, start, today, replace=True)
+        return found
 
     def scan(self, symbols: list[str]) -> dict:
         if not symbols or len(symbols) > 50:
