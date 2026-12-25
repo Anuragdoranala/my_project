@@ -10,7 +10,7 @@ COST_POINTS = 1.5     # rule 8
 STRIKE_STEP = 50
 
 DEFAULTS = {
-    "range_minutes": 30,
+    "range_minutes": 15,
     "buffer_percent": 40.0,
     "stop_type": "range",  # range (other side), middle, or points
     "stop_points": 50.0,

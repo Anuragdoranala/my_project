@@ -29,8 +29,8 @@ def candle(minute, close, low=None, high=None, opening=None):
 
 
 # Range 25000 to 25100, so the lines are 25140 and 24960.
-RANGE = [candle(m, 25050, low=25000, high=25100) for m in range(30)]
-BREAKOUT = RANGE + [candle(30, 25150)]
+RANGE = [candle(m, 25050, low=25000, high=25100) for m in range(15)]
+BREAKOUT = RANGE + [candle(15, 25150)]
 
 
 class FakeBroker:
@@ -79,7 +79,7 @@ class FakeBroker:
 class StrategyTests(unittest.TestCase):
     def setUp(self):
         self.settings = dict(strategy.DEFAULTS)
-        self.now = DAY + timedelta(minutes=31, seconds=2)
+        self.now = DAY + timedelta(minutes=16, seconds=2)
         self.box = strategy.opening_range(BREAKOUT, self.now, self.settings)
 
     def signal(self, candles, price=25160):
@@ -90,7 +90,7 @@ class StrategyTests(unittest.TestCase):
         self.assertEqual((self.box["buy"], self.box["sell"]), (25140, 24960))
 
     def test_no_range_until_its_last_minute_ends(self):
-        early = DAY + timedelta(minutes=29, seconds=30)
+        early = DAY + timedelta(minutes=14, seconds=30)
         self.assertIsNone(strategy.opening_range(RANGE, early, self.settings))
 
     def test_buy_has_stop_at_range_low_and_three_times_target(self):
@@ -100,20 +100,20 @@ class StrategyTests(unittest.TestCase):
                          (25160, 25000, 25640))
 
     def test_sell_is_mirrored(self):
-        found = self.signal(RANGE + [candle(30, 24950)], price=24940)
+        found = self.signal(RANGE + [candle(15, 24950)], price=24940)
         self.assertEqual((found["direction"], found["stop"], found["target"]),
                          ("sell", 25100, 24460))
 
     def test_a_wick_beyond_the_line_is_not_a_signal(self):
-        self.assertIsNone(self.signal(RANGE + [candle(30, 25130, high=25200)]))
+        self.assertIsNone(self.signal(RANGE + [candle(15, 25130, high=25200)]))
 
     def test_wrong_side_stop_is_skipped(self):
         self.assertIsNone(self.signal(BREAKOUT, price=24990))
 
     def test_stop_wins_when_one_candle_touches_both(self):
-        trade = {"direction": "buy", "time": stamp(31), "entry": 25160,
+        trade = {"direction": "buy", "time": stamp(16), "entry": 25160,
                  "stop": 25000, "target": 25640}
-        wide = [candle(32, 25160, low=24990, high=25700)]
+        wide = [candle(17, 25160, low=24990, high=25700)]
         self.assertEqual(strategy.index_exit(trade, wide, 25160, self.now, self.settings),
                          ("stop-loss", 25000))
 
@@ -128,7 +128,7 @@ class EngineTests(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.folder = Path(folder.name)
-        self.now = DAY + timedelta(minutes=31, seconds=2)
+        self.now = DAY + timedelta(minutes=16, seconds=2)
         self.broker = FakeBroker()
         self.engine = self.start()
 
