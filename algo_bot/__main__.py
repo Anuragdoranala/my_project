@@ -17,7 +17,7 @@ from fyers_login import (
 from market import Market, SessionExpired
 
 from .broker import Broker
-from .engine import Engine
+from .engine import POLL_SECONDS, Engine
 from .tune import Tuner
 
 FOLDER = Path(__file__).resolve().parent
@@ -114,7 +114,7 @@ def run_engine(service, engine: Engine) -> None:
         except Exception as error:  # the loop must survive to manage an open trade
             traceback.print_exc()
             engine.error = f"Bot error: {error}. See the terminal."
-        time.sleep(max(0.0, 1 - (time.monotonic() - started)))
+        time.sleep(max(0.0, POLL_SECONDS - (time.monotonic() - started)))
 
 
 def main() -> None:

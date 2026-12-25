@@ -57,6 +57,12 @@ recommended only if it still makes money there and beats your settings. You appr
 before anything changes. It measures index points, not option profit, and assumes
 every order fills at the level.
 
+**Request limit**
+
+The FYERS Standard plan allows 50 requests a minute. The bot checks prices every 2 seconds
+and holds price requests at 38 a minute, keeping room for orders. Anything else using the
+same FYERS app counts towards the same limit.
+
 **Before going live**
 
 - FYERS accepts API orders only from a static IP registered for your app.

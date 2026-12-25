@@ -12,6 +12,12 @@ from market import IST, SessionExpired
 from . import strategy
 from .broker import BUY, INDEX, Broker, live_entry, live_exit
 
+# Seconds between price checks: 30 requests a minute, within the FYERS limit.
+POLL_SECONDS = 2
+# Seconds before asking again for a candle that has not arrived yet, and for the
+# first candle of a day (on a holiday there is none).
+CANDLE_RETRY = 5
+FIRST_CANDLE_RETRY = 30
 # An entry must be made this soon after its candle opens, or it is skipped.
 ENTRY_WINDOW = 20
 
@@ -73,6 +79,7 @@ class Engine:
         self.trades = self._load(f"trades-{self.day}.json") or []
         self.candles: list = []
         self.fetched = 0.0
+        self.complete = 0.0  # when the candles held were downloaded
         self.box = None
         self.price = None
         self.option_price = None
@@ -201,13 +208,15 @@ class Engine:
             if self.candles or stamp < market_open:
                 return
 
-        # Fetch candles once a minute, retrying until the newest one has arrived.
+        # Fetch candles at each new minute, retrying until the newest one has arrived.
         minute = int(stamp // 60 * 60)
         current = bool(self.candles) and self.candles[-1][0] >= minute
-        if not current and stamp - self.fetched >= 2:
+        retry = CANDLE_RETRY if self.candles else FIRST_CANDLE_RETRY
+        if not current and (self.fetched < minute or stamp - self.fetched >= retry):
             self.fetched = stamp
             try:
                 self.candles = self._wait(self.broker.candles, now.date())
+                self.complete = stamp
             except (OSError, ValueError) as error:
                 self.problem = str(error)
 
@@ -221,18 +230,23 @@ class Engine:
         self.price = prices.get(INDEX)
         self.option_price = prices.get(trade["symbol"]) if trade else None
 
-        self.box = strategy.opening_range(self.candles, now, self.settings)
+        self.box = strategy.opening_range(self._final(now), now, self.settings)
         if trade:
             self._manage(trade, now)
         elif not self.trades and self.box:
             self._look_for_entry(now)
+
+    def _final(self, now: datetime) -> list:
+        """Candles without any that ended after the last download: they are half made."""
+        return [c for c in self.candles
+                if c[0] + 60 <= self.complete or c[0] + 60 > now.timestamp()]
 
     def _look_for_entry(self, now: datetime) -> None:
         # Fetched ahead of time, so an entry is not delayed by the download.
         self._wait(self.broker.load_options, now.date())
         settings = self.settings
         signal = strategy.find_signal(
-            self.candles, self.box, now, self.settings, self.price)
+            self._final(now), self.box, now, self.settings, self.price)
         if not signal:
             late = now.timestamp() >= strategy.last_entry_time(now, self.settings)
             self.message = "No entry today: the entry time is over." if late else ""

@@ -238,6 +238,41 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.engine.snapshot()["total"], 0)
 
 
+class CandleTimingTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.now = DAY + timedelta(minutes=30, seconds=59)
+        self.broker = FakeBroker()
+        self.downloads = 0
+
+        def candles(day, symbol=None):
+            self.downloads += 1
+            return list(self.broker.data)
+        self.broker.candles = candles
+        self.engine = Engine(Path(folder.name), clock=lambda: self.now)
+        self.engine.broker = self.broker
+
+    def later(self, seconds):
+        self.now += timedelta(seconds=seconds)
+        self.engine.tick()
+
+    def test_a_half_made_candle_is_not_a_signal(self):
+        # At 9:45:59 the candle is above the line; it closes back inside.
+        self.broker.data = RANGE + [candle(30, 25150)]
+        self.engine.tick()
+        self.broker.fail_history = True
+        self.broker.candles = lambda day: (_ for _ in ()).throw(ConnectionError("offline"))
+        self.later(2)
+        self.assertEqual(self.engine.trades, [])
+
+    def test_a_day_without_candles_is_not_asked_for_constantly(self):
+        self.broker.data = []
+        for _ in range(30):
+            self.later(2)
+        self.assertLessEqual(self.downloads, 3)
+
+
 class SlowFyersTests(unittest.TestCase):
     """The dashboard must not wait while the bot waits on FYERS."""
 
