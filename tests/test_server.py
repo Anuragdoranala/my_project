@@ -15,6 +15,11 @@ class ExpiredMarket:
         raise SessionExpired("Your FYERS login expired. Log in again.")
 
 
+class OfflineMarket:
+    def quotes(self, symbols):
+        raise ConnectionError("Could not reach FYERS.")
+
+
 class ServerTests(unittest.TestCase):
     def setUp(self):
         self.service = SimpleNamespace(market=None)
@@ -44,6 +49,13 @@ class ServerTests(unittest.TestCase):
     def test_data_needs_the_local_host_and_a_login(self):
         self.assertEqual(self.get("/api/quotes", host="evil.example")[0].status, 403)
         self.assertEqual(self.get("/api/quotes")[0].status, 401)
+
+    def test_offline_is_reported_and_keeps_the_login(self):
+        self.service.market = OfflineMarket()
+        response, body = self.get("/api/quotes?symbols=NSE:SBIN-EQ")
+        self.assertEqual(response.status, 502)
+        self.assertIn("Check your internet", json.loads(body)["error"])
+        self.assertIsNotNone(self.service.market)
 
     def test_expired_login_is_forgotten(self):
         self.service.market = ExpiredMarket()

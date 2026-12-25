@@ -1,10 +1,19 @@
+import socket
 import tempfile
+import time
 import unittest
+import warnings
 from datetime import date
 from pathlib import Path
+from unittest import mock
+
+import requests
+from fyers_apiv3 import fyersModel
 
 from cache import CandleCache
-from market import Market, SessionExpired, analyse, combine, macd_cross, rsi
+from market import (
+    TIMEOUT, FyersSession, Market, SessionExpired, analyse, combine, macd_cross, rsi,
+)
 
 DAY = 86400
 
@@ -97,6 +106,78 @@ class HistoryLimitTests(unittest.TestCase):
     def test_other_errors_are_not_hidden(self):
         with self.assertRaisesRegex(ValueError, "limit"):
             self.download(self.Client(allowed=2, message="request limit reached"))
+
+
+class ConnectionTests(unittest.TestCase):
+    """Uses the real FYERS SDK, with only the network replaced."""
+
+    def setUp(self):
+        warnings.simplefilter("ignore", ResourceWarning)
+        # The SDK keeps its log files open, which Windows won't delete.
+        folder = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(folder.cleanup)
+        client = fyersModel.FyersModel(
+            client_id="TEST-100", token="test", is_async=False, log_path=folder.name
+        )
+        self.market = Market(client)
+
+    def send(self, **behaviour):
+        return mock.patch("requests.adapters.HTTPAdapter.send", **behaviour)
+
+    def reply(self, body):
+        response = requests.Response()
+        response.status_code = 200
+        response._content = body
+        return response
+
+    def test_sdk_requests_have_a_time_limit(self):
+        with self.send(return_value=self.reply(b'{"s": "ok", "d": []}')) as send:
+            self.market.quotes(["NSE:SBIN-EQ"])
+        self.assertEqual(send.call_args.kwargs["timeout"], TIMEOUT)
+
+    def test_network_failures_are_connection_errors(self):
+        for failure in (requests.ConnectionError("offline"), requests.Timeout("slow")):
+            with self.send(side_effect=failure):
+                with self.assertRaisesRegex(ConnectionError, "Could not reach FYERS"):
+                    self.market.quotes(["NSE:SBIN-EQ"])
+
+    def test_works_again_after_a_failure(self):
+        with self.send(side_effect=requests.ConnectionError("offline")):
+            with self.assertRaises(ConnectionError):
+                self.market.quotes(["NSE:SBIN-EQ"])
+        with self.send(return_value=self.reply(b'{"s": "ok", "d": []}')):
+            self.assertEqual(self.market.quotes(["NSE:SBIN-EQ"]), {})
+
+    def test_scan_stops_when_offline(self):
+        with self.send(side_effect=requests.ConnectionError("offline")) as send:
+            with self.assertRaises(ConnectionError):
+                self.market.scan(["NSE:SBIN-EQ", "NSE:TCS-EQ"])
+        self.assertEqual(send.call_count, 1)
+
+    def test_silent_server_does_not_hang(self):
+        with socket.create_server(("127.0.0.1", 0)) as server, FyersSession(0.2) as session:
+            session.trust_env = False  # ignore any proxy settings
+            with self.assertRaises(requests.Timeout):
+                session.get(f"http://127.0.0.1:{server.getsockname()[1]}/")
+            self.assertTrue(session.failed)
+
+
+class ScanTests(unittest.TestCase):
+    class Client:
+        def history(self, data):
+            if data["symbol"] == "LIMITED":
+                return {"s": "error", "code": 429, "message": "request limit reached"}
+            count = 30 if data["symbol"] == "GOOD" else 5
+            return {"s": "ok", "candles": daily([100] * count, int(time.time()) - 40 * DAY)}
+
+    def test_says_why_stocks_were_skipped(self):
+        result = Market(self.Client()).scan(["GOOD", "LIMITED", "NEW", "LIMITED"])
+        self.assertEqual([row["symbol"] for row in result["rows"]], ["GOOD"])
+        self.assertEqual(result["skipped"], 3)
+        self.assertEqual(
+            result["reasons"],
+            {"FYERS: request limit reached": 2, "Not enough history": 1},
+        )
 
 
 class CacheTests(unittest.TestCase):
