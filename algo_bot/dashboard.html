@@ -39,6 +39,7 @@
           </select>
         </label>
         <label>Stop points (fixed points only) <input name="stop_points" type="number" min="1" max="1000" step="any" required></label>
+        <label>Target (times the risk) <input name="target_ratio" type="number" min="0.5" max="10" step="0.1" required></label>
         <label>Exit time (IST) <input name="exit_time" type="time" min="09:16" max="15:25" required></label>
         <label>Lots <input name="lots" type="number" min="1" max="50" required></label>
         <label>Expiry
@@ -50,6 +51,20 @@
         <button type="submit">Save settings</button>
         <span id="saved" role="status"></span>
       </form>
+    </section>
+    <section class="full">
+      <h2>Auto-tune</h2>
+      <p class="muted">Tests many settings on the past year of 1-minute candles. Nothing changes until you approve it.</p>
+      <button type="button" id="tune">Run auto-tune</button>
+      <p id="tune-note" role="status"></p>
+      <div class="scroll">
+        <table id="tune-table" hidden>
+          <thead><tr><th></th><th>Range (min)</th><th>Buffer %</th><th>Stop</th><th>Target</th><th>Exit</th><th>Older data: trades</th><th>Points</th><th>Recent data: trades</th><th>Points</th></tr></thead>
+          <tbody id="tune-rows"></tbody>
+        </table>
+      </div>
+      <button type="button" id="apply" hidden>Use recommended settings</button>
+      <p class="muted">Results are Nifty index points after the 1.5 point cost, not option profit. Past results do not promise future ones.</p>
     </section>
     <section class="full">
       <h2>Today's trades</h2>

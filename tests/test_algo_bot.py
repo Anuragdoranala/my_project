@@ -7,7 +7,7 @@ from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
 
-from algo_bot import strategy
+from algo_bot import strategy, tune
 from algo_bot.__main__ import BotServer
 from algo_bot.broker import BUY, FILLED, PENDING, REJECTED, SELL, Broker, read_options
 from algo_bot.engine import Engine
@@ -254,6 +254,52 @@ class FyersDataTests(unittest.TestCase):
         self.assertEqual(Broker(Market(Client())).net_quantity("A"), 65)
 
 
+def past_days(count, after, end=None):
+    """`count` days that break out upwards, move to `after`, then close at `end`."""
+    days = []
+    for d in range(count):
+        last = [candle(18, end, opening=end)] if end else []
+        for c in BREAKOUT + [candle(16, 25160), candle(17, after, opening=25160)] + last:
+            days.append([c[0] + d * 86400, *c[1:]])
+    return days
+
+
+class TuneTests(unittest.TestCase):
+    CURRENT = dict(strategy.DEFAULTS)
+    SMALL_TARGET = {**strategy.DEFAULTS, "target_ratio": 1.0}
+
+    def run_tune(self, candles):
+        return tune.tune(candles, self.CURRENT, [self.SMALL_TARGET])
+
+    def test_a_day_is_scored_like_the_live_rules(self):
+        # Entry 25160, stop 25000, so 1:1 is 25320.
+        self.assertEqual(tune.day_points(past_days(1, 25400), self.SMALL_TARGET), 158.5)
+        self.assertEqual(tune.day_points(past_days(1, 24900), self.SMALL_TARGET), -161.5)
+
+    def test_exit_time_uses_the_price_then(self):
+        self.assertEqual(tune.day_points(past_days(1, 25200), self.CURRENT), 38.5)
+
+    def test_recommends_what_also_works_on_recent_days(self):
+        # The near target is reached, then the price falls back.
+        result = self.run_tune(past_days(60, 25400, end=25100))
+        self.assertEqual(result["recommended"]["target_ratio"], 1.0)
+        self.assertEqual(result["current"]["settings"], self.CURRENT)
+
+    def test_no_recommendation_when_recent_days_lose(self):
+        older = past_days(42, 25400, end=25100)
+        recent = [[c[0] + 42 * 86400, *c[1:]] for c in past_days(18, 24900)]
+        result = self.run_tune(older + recent)
+        self.assertIsNone(result["recommended"])
+        self.assertIn("No recommendation", result["verdict"])
+
+    def test_too_few_trades_are_not_ranked(self):
+        self.assertEqual(self.run_tune(past_days(20, 25400))["best"], [])
+
+    def test_every_combination_is_a_valid_setting(self):
+        for settings in tune.combinations(self.CURRENT):
+            strategy.clean_settings(settings)
+
+
 class BotServerTests(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
@@ -267,7 +313,7 @@ class BotServerTests(unittest.TestCase):
     def request(self, method, path, body=None, origin="http://localhost:5000"):
         connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         self.addCleanup(connection.close)
-        connection.request(method, path, body=body and json.dumps(body), headers={
+        connection.request(method, path, body=None if body is None else json.dumps(body), headers={
             "Host": "localhost:5000", "Origin": origin,
             "Content-Type": "application/json"})
         response = connection.getresponse()
@@ -278,6 +324,11 @@ class BotServerTests(unittest.TestCase):
             self.assertEqual(self.request("GET", path)[0], 200, path)
         self.assertEqual(json.loads(self.request("GET", "/api/state")[1])["mode"], "paper")
         self.assertEqual(self.request("GET", "/algo_bot/engine.py")[0], 404)
+
+    def test_tuning_needs_a_login(self):
+        status, body = self.request("POST", "/api/tune", {})
+        self.assertEqual(status, 400)
+        self.assertIn("Log in", json.loads(body)["error"])
 
     def test_live_switch_is_protected(self):
         body = {"mode": "live", "confirm": "LIVE"}
