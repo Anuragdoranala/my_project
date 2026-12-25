@@ -1,7 +1,6 @@
 const loginButton = document.getElementById("login-command-button");
 const loginStatus = document.getElementById("login-status");
 const loginLink = document.getElementById("login-link");
-const localAppOrigin = "http://localhost:5000";
 
 function setStatus(message, state) {
   loginStatus.textContent = message;
@@ -14,9 +13,10 @@ function setBusy(busy) {
 }
 
 async function postJson(path, data) {
-  if (window.location.origin !== localAppOrigin) {
+  const { protocol, hostname } = window.location;
+  if (protocol !== "http:" || hostname !== "localhost") {
     throw new Error(
-      "Open the local app at http://localhost:5000/ (not Live Server)."
+      "Open the local app at the address shown in its terminal (not Live Server)."
     );
   }
 
@@ -32,7 +32,7 @@ async function postJson(path, data) {
   } catch {
     throw new Error(
       `The local app returned an unexpected response (HTTP ${response.status}). ` +
-        "Open http://localhost:5000/ and try again."
+        "Open the address shown in the app's terminal and try again."
     );
   }
   if (!response.ok) {

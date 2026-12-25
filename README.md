@@ -25,6 +25,12 @@ The access token stays in memory only, so log in again after a restart or when i
     python -m algo_bot
 
 Uses the same `.env` and login, on the same port, so stop the dashboard first.
+
+**Another port**
+
+Both apps use the port in `FYERS_REDIRECT_URI` (5000 if unset). To use 5001, set
+`FYERS_REDIRECT_URI=http://localhost:5001/` in `.env` and register exactly that address
+in your FYERS app.
 It starts in **paper** mode every time.
 
 **Rules**

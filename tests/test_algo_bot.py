@@ -15,6 +15,7 @@ from algo_bot import strategy, tune
 from algo_bot.__main__ import BotServer
 from algo_bot.broker import BUY, FILLED, PENDING, REJECTED, SELL, Broker, read_options
 from algo_bot.engine import Engine
+from fyers_login import LOCAL_ORIGIN
 from market import IST, Market
 
 DAY = datetime(2026, 12, 28, 9, 15, tzinfo=IST)
@@ -475,11 +476,11 @@ class BotServerTests(unittest.TestCase):
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
 
-    def request(self, method, path, body=None, origin="http://localhost:5000"):
+    def request(self, method, path, body=None, origin=LOCAL_ORIGIN):
         connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
         self.addCleanup(connection.close)
         connection.request(method, path, body=None if body is None else json.dumps(body), headers={
-            "Host": "localhost:5000", "Origin": origin,
+            "Host": LOCAL_ORIGIN.removeprefix("http://"), "Origin": origin,
             "Content-Type": "application/json"})
         response = connection.getresponse()
         return response.status, response.read()

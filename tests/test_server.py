@@ -9,10 +9,10 @@ from types import SimpleNamespace
 # Lets this file also be run on its own, not only through unittest discover.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from fyers_login import LocalHTTPServer
+from fyers_login import APP_HOST, DEFAULT_PORT, PORT, LocalHTTPServer, port_from
 from market import SessionExpired
 
-HOST = "localhost:5000"  # the Host header the app insists on
+HOST = f"{APP_HOST}:{PORT}"  # the Host header the app insists on
 
 
 class ExpiredMarket:
@@ -68,6 +68,17 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(response.status, 401)
         self.assertIn("expired", json.loads(body)["error"])
         self.assertIsNone(self.service.market)
+
+
+class PortTests(unittest.TestCase):
+    def test_port_comes_from_the_redirect_uri(self):
+        self.assertEqual(port_from("http://localhost:5001/"), 5001)
+        self.assertEqual(port_from("http://localhost:8080/"), 8080)
+
+    def test_other_addresses_keep_the_default_port(self):
+        for uri in ("", "http://localhost/", "http://example.com:5001/",
+                    "http://localhost:80/", "http://localhost:abc/"):
+            self.assertEqual(port_from(uri), DEFAULT_PORT, uri)
 
 
 if __name__ == "__main__":

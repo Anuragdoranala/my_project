@@ -17,15 +17,30 @@ from market import Market, SessionExpired
 
 BIND_HOST = "127.0.0.1"
 APP_HOST = "localhost"
-PORT = 5000
+DEFAULT_PORT = 5000
 MAX_REQUEST_SIZE = 8192
 PROJECT_DIR = Path(__file__).resolve().parent
+
+
+def port_from(redirect_uri: str) -> int:
+    """The port in a local redirect URI, so FYERS returns to where the app listens."""
+    try:
+        url = urlparse(redirect_uri)
+        port = url.port
+    except ValueError:
+        return DEFAULT_PORT
+    if url.hostname != APP_HOST or port is None or port < 1024:
+        return DEFAULT_PORT
+    return port
+
+
+load_dotenv(PROJECT_DIR / ".env")
+PORT = port_from(os.getenv("FYERS_REDIRECT_URI", "").strip())
 LOCAL_ORIGIN = f"http://{APP_HOST}:{PORT}"
 
 
 class FyersLogin:
     def __init__(self) -> None:
-        load_dotenv(PROJECT_DIR / ".env")
         self.client_id = os.getenv("FYERS_APP_ID", "").strip()
         self.secret_key = os.getenv("FYERS_APP_SECRET", "").strip()
         self.redirect_uri = os.getenv("FYERS_REDIRECT_URI", "").strip()
