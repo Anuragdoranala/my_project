@@ -37,6 +37,7 @@ const state = {
   drag: null,
   ltp: {},
   scanRows: [],
+  scanSkipped: "", // why the last scan left stocks out
   listRequest: 0,
   chartRequest: 0,
   scanRequest: 0,
@@ -514,7 +515,7 @@ function renderScan() {
   const type = $("scan-type").value;
   const matches = matchingRows();
   $("export").disabled = !matches.length;
-  $("scan-note").textContent = `${matches.length} of ${state.scanRows.length} stocks match.`;
+  $("scan-note").textContent = `${matches.length} of ${state.scanRows.length} stocks match.${state.scanSkipped}`;
   $("results").replaceChildren(
     ...matches.map((row) => {
       const stock = state.stocks.find((s) => s.symbol === row.symbol);
@@ -530,6 +531,7 @@ function renderScan() {
 function clearScan() {
   state.scanRequest++;
   state.scanRows = [];
+  state.scanSkipped = "";
   $("results").replaceChildren();
   $("export").disabled = true;
   $("scan").disabled = false;
@@ -546,9 +548,14 @@ $("scan").addEventListener("click", async () => {
     const result = await api("scan", { symbols: state.stocks.map((s) => s.symbol).join(",") });
     if (request !== state.scanRequest) return;
     state.scanRows = result.rows;
+    const why = Object.entries(result.reasons)
+      .map(([reason, count]) => `${reason} (${count})`)
+      .join("; ");
+    state.scanSkipped = result.skipped ? ` ${result.skipped} skipped: ${why}` : "";
     renderScan();
-    if (!result.rows.length) $("scan-note").textContent = "No data came back for these stocks.";
-    else if (result.skipped) $("scan-note").textContent += ` ${result.skipped} skipped.`;
+    if (!result.rows.length) {
+      $("scan-note").textContent = `No data came back for these stocks.${state.scanSkipped}`;
+    }
   } catch (error) {
     if (request === state.scanRequest) {
       $("scan-note").textContent = "Scan failed.";
@@ -697,6 +704,10 @@ async function refresh() {
     try {
       await refreshIndices();
       await refreshQuotes(state.listRequest);
+      // The connection is back, so the offline notice no longer applies.
+      if ($("message").textContent.startsWith("Could not reach FYERS")) {
+        $("message").textContent = "";
+      }
       if (++tick % 2 === 0 && state.candles.length) await loadChart(true);
     } catch (error) {
       showError(error);

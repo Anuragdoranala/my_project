@@ -4,6 +4,7 @@ import csv
 import tempfile
 import threading
 import time
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import pstdev
@@ -18,6 +19,9 @@ SYMBOL_URL = "https://public.fyers.in/sym_details/{}_CM.csv"
 
 # FYERS error codes that mean the access token no longer works.
 TOKEN_ERRORS = {-8, -15, -16, -17}
+
+# Seconds to wait for FYERS to connect or to send more data.
+TIMEOUT = 15
 
 # Index members change a few times a year; edit these lists when they do.
 NIFTY50 = """ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE
@@ -54,6 +58,27 @@ class SessionExpired(Exception):
     """The FYERS login is no longer valid; the user has to log in again."""
 
 
+class FyersSession(requests.Session):
+    """Gives every request a time limit and remembers network failures.
+
+    The FYERS SDK sets no timeout and turns network errors into an ordinary
+    "Bad request" reply, so both have to be handled here.
+    """
+
+    def __init__(self, timeout: float = TIMEOUT) -> None:
+        super().__init__()
+        self.timeout = timeout
+        self.failed = False
+
+    def request(self, method, url, **kwargs):
+        kwargs.setdefault("timeout", self.timeout)
+        try:
+            return super().request(method, url, **kwargs)
+        except requests.RequestException:
+            self.failed = True
+            raise
+
+
 class Market:
     def __init__(self, client, cache: CandleCache | None = None) -> None:
         self.client = client
@@ -63,6 +88,11 @@ class Market:
         self.last_call = 0.0
         self.master: dict[str, dict[str, dict]] = {}
         self.daily_cache: dict[str, tuple[float, list]] = {}
+        # The SDK sends its requests through client.service.session.
+        self.session = FyersSession()
+        service = getattr(client, "service", None)
+        if service is not None:
+            service.session = self.session
 
     @classmethod
     def connect(cls, client_id: str, token: str) -> "Market":
@@ -78,10 +108,13 @@ class Market:
         with self.lock:
             # FYERS limits request rates.
             time.sleep(max(0.0, self.last_call + 0.15 - time.monotonic()))
+            self.session.failed = False
             try:
                 response = getattr(self.client, method)(data=data)
             finally:
                 self.last_call = time.monotonic()
+            if self.session.failed:
+                raise ConnectionError("Could not reach FYERS.")
         if isinstance(response, dict) and response.get("code") in TOKEN_ERRORS:
             raise SessionExpired("Your FYERS login expired. Log in again.")
         if not isinstance(response, dict) or response.get("s") not in ("ok", "no_data"):
@@ -213,7 +246,7 @@ class Market:
     def scan(self, symbols: list[str]) -> dict:
         if not symbols or len(symbols) > 50:
             raise ValueError("Scan 1 to 50 symbols.")
-        rows, failed = [], 0
+        rows, reasons = [], Counter()
         for symbol in symbols:
             cached = self.daily_cache.get(symbol)
             if cached and time.monotonic() - cached[0] < 300:
@@ -223,16 +256,16 @@ class Market:
                     # The scanner only needs the last year, not all ten.
                     year_ago = int(time.time()) - 365 * 86400
                     candles = self.candles(symbol, "D", year_ago)
-                except ValueError:
-                    failed += 1
+                except ValueError as error:
+                    reasons[str(error)] += 1
                     continue
                 self.daily_cache[symbol] = (time.monotonic(), candles)
             metrics = analyse(candles)
             if metrics:
                 rows.append({"symbol": symbol, **metrics})
             else:
-                failed += 1
-        return {"rows": rows, "skipped": failed}
+                reasons["Not enough history"] += 1
+        return {"rows": rows, "skipped": reasons.total(), "reasons": dict(reasons)}
 
 
 def combine(daily: list, timeframe: str) -> list:
