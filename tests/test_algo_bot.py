@@ -1,4 +1,5 @@
 import json
+import sys
 import tempfile
 import threading
 import unittest
@@ -6,6 +7,9 @@ from datetime import date, datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
 from types import SimpleNamespace
+
+# Lets this file also be run on its own, not only through unittest discover.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from algo_bot import strategy, tune
 from algo_bot.__main__ import BotServer
