@@ -39,9 +39,9 @@ class Broker:
         self.options: list[dict] = []
         self.options_day: date | None = None
 
-    def candles(self, day: date) -> list:
+    def candles(self, day: date, symbol: str = INDEX) -> list:
         response = self.market._call("history", {
-            "symbol": INDEX, "resolution": "1", "date_format": "1",
+            "symbol": symbol, "resolution": "1", "date_format": "1",
             "range_from": str(day), "range_to": str(day), "cont_flag": "1",
         })
         return sorted(response.get("candles", []))

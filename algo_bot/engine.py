@@ -3,7 +3,8 @@
 import json
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
+from datetime import time as clock_time
 from pathlib import Path
 
 from market import IST, SessionExpired
@@ -24,6 +25,8 @@ class Engine:
         folder.mkdir(exist_ok=True)
         self.folder = folder
         self.clock = clock
+        # Guards the bot's state. It is let go while waiting on FYERS, so the
+        # dashboard stays responsive. Only one thread may call tick().
         self.lock = threading.RLock()
         self.broker: Broker | None = None
         self.mode = "paper"  # every start is paper; live must be chosen again
@@ -49,6 +52,22 @@ class Engine:
     def _save_trades(self) -> None:
         self._save(f"trades-{self.day}.json", self.trades)
 
+    def _wait(self, call, *args):
+        """Run a slow FYERS call without the lock. Only for use inside tick()."""
+        self.lock.release()
+        try:
+            return call(*args)
+        finally:
+            self.lock.acquire()
+
+    def _live(self, step, trade: dict) -> None:
+        """Run a live order step on a copy, so the dashboard never sees it half done."""
+        working = dict(trade)
+        try:
+            self._wait(step, self.broker, working)
+        finally:
+            trade.update(working)
+
     def _new_day(self, now: datetime) -> None:
         self.day = str(now.date())
         self.trades = self._load(f"trades-{self.day}.json") or []
@@ -59,6 +78,9 @@ class Engine:
         self.option_price = None
         self.message = ""
         self.error = ""
+        self.notice = ""
+        self.unsettled = True  # look for trades left open on earlier days
+        self.settle_tried = 0.0
 
     # ---- dashboard actions ---------------------------------------------------
 
@@ -103,12 +125,73 @@ class Engine:
                 self._new_day(now)
             try:
                 self.problem = ""
+                self._settle_old_trades(now)
                 self._step(now)
                 self.error = self.problem
             except SessionExpired:
                 raise
             except (OSError, ValueError) as error:
                 self.error = str(error)
+
+    def _settle_old_trades(self, now: datetime) -> None:
+        """Give a result to trades the bot did not see close on an earlier day."""
+        if not self.unsettled or now.timestamp() - self.settle_tried < 60:
+            return
+        self.settle_tried = now.timestamp()
+        try:
+            for path in sorted(self.folder.glob("trades-*.json")):
+                day = path.stem.removeprefix("trades-")
+                if day >= self.day:
+                    continue
+                trades = self._load(path.name)
+                for trade in trades:
+                    if trade["state"] == "closed":
+                        continue
+                    if trade["mode"] == "paper":
+                        self._settle_paper(trade, date.fromisoformat(day))
+                    else:  # never send orders for an old day
+                        trade.update(state="closed", option_exit=None)
+                        trade.setdefault("reason", "left open")
+                        trade["note"] = "Exit not confirmed. Check your positions in FYERS."
+                    self._save(path.name, trades)
+                    self.notice = (f"The {trade['mode']} trade of {day} was still open. "
+                                   f"Closed as: {trade['reason']}. {trade.get('note', '')}")
+            self.unsettled = False
+        except (OSError, ValueError) as error:  # tried again in a minute
+            self.problem = f"Could not settle an earlier trade: {error}"
+
+    def _settle_paper(self, trade: dict, day: date) -> None:
+        """Work out from that day's candles when and where the trade ended."""
+        candles = self._wait(self.broker.candles, day)
+        if not candles:
+            raise ValueError(f"no index candles for {day}")
+        end = datetime.combine(day, clock_time(23, 59), IST)
+        close_at = strategy.at(end, self.settings["exit_time"])
+        hit = None
+        if "reason" not in trade:
+            price = next((c[1] for c in candles if c[0] >= close_at), candles[-1][4])
+            trade["reason"], trade["index_exit"] = strategy.index_exit(
+                trade, candles, price, end, self.settings)
+            if trade["reason"] != "exit time":
+                stop = trade["reason"] == "stop-loss"
+                level = trade["stop"] if stop else trade["target"]
+                below = (trade["direction"] == "buy") == stop
+                hit = next(c[0] for c in candles if c[0] >= trade["time"]
+                           and (c[3] <= level if below else c[2] >= level))
+        try:
+            option = self._wait(self.broker.candles, day, trade["symbol"])
+        except ValueError:  # FYERS no longer has this contract
+            option = []
+        moment = hit if hit is not None else close_at
+        before = [c for c in option if c[0] <= moment]
+        price = None
+        if before:
+            last = before[-1]
+            # At the exit time use that minute's open; after a touch, its close.
+            price = last[1] if hit is None and last[0] == moment else last[4]
+        trade.update(state="closed", option_exit=price, exit_time=int(moment))
+        if price is None:
+            trade["note"] = "No option price for that day."
 
     def _step(self, now: datetime) -> None:
         stamp = now.timestamp()
@@ -124,14 +207,14 @@ class Engine:
         if not current and stamp - self.fetched >= 2:
             self.fetched = stamp
             try:
-                self.candles = self.broker.candles(now.date())
+                self.candles = self._wait(self.broker.candles, now.date())
             except (OSError, ValueError) as error:
                 self.problem = str(error)
 
         # A failed download must not stop an open trade from being exited on time.
         symbols = [INDEX] + ([trade["symbol"]] if trade else [])
         try:
-            prices = self.broker.prices(symbols)
+            prices = self._wait(self.broker.prices, symbols)
         except (OSError, ValueError) as error:
             self.problem = str(error)
             prices = {}
@@ -146,7 +229,8 @@ class Engine:
 
     def _look_for_entry(self, now: datetime) -> None:
         # Fetched ahead of time, so an entry is not delayed by the download.
-        self.broker.load_options(now.date())
+        self._wait(self.broker.load_options, now.date())
+        settings = self.settings
         signal = strategy.find_signal(
             self.candles, self.box, now, self.settings, self.price)
         if not signal:
@@ -162,9 +246,12 @@ class Engine:
             return
 
         kind = "CE" if signal["direction"] == "buy" else "PE"
-        option = self.broker.option(
-            now.date(), strategy.atm_strike(signal["entry"]), kind, self.settings["expiry"])
-        premium = self.broker.prices([option["symbol"]]).get(option["symbol"])
+        option = self._wait(
+            self.broker.option, now.date(), strategy.atm_strike(signal["entry"]), kind,
+            settings["expiry"])
+        premium = self._wait(self.broker.prices, [option["symbol"]]).get(option["symbol"])
+        if settings is not self.settings:
+            return  # settings were saved meanwhile; decide again on the next tick
         if premium is None:
             raise ValueError(f"No price yet for {option['symbol']}.")
         trade = {
@@ -187,7 +274,8 @@ class Engine:
         self._save_trades()  # saved before the order, so a restart can't buy twice
         if trade["mode"] == "live":
             try:
-                trade["order_id"] = self.broker.place(trade["symbol"], trade["quantity"], BUY)
+                trade["order_id"] = self._wait(
+                    self.broker.place, trade["symbol"], trade["quantity"], BUY)
             except (OSError, ValueError, SessionExpired) as error:
                 # It may still have reached FYERS; the order book will tell.
                 trade["note"] = str(error)
@@ -202,10 +290,10 @@ class Engine:
                 self._save_trades()
         try:
             if trade["state"] == "sending":
-                live_entry(self.broker, trade)
+                self._live(live_entry, trade)
             if "reason" in trade and trade["state"] != "closed":
                 if trade["mode"] == "live":
-                    live_exit(self.broker, trade)
+                    self._live(live_exit, trade)
                 elif self.option_price is not None:
                     trade.update(state="closed", option_exit=self.option_price)
             if trade["state"] == "closed":
@@ -260,5 +348,6 @@ class Engine:
                 "trades": trades,
                 "total": round(sum(t["profit"] or 0 for t in trades), 2),
                 "message": self.message,
+                "notice": self.notice,
                 "error": self.error,
             }

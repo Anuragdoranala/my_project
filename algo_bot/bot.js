@@ -49,7 +49,7 @@ function render() {
   $("live").checked = live;
   $("mode").textContent = live ? "LIVE: REAL ORDERS" : "PAPER";
   document.body.classList.toggle("live", live);
-  showAlert(state.error || state.message);
+  showAlert(state.error || state.notice || state.message);
 
   if (!formLoaded) {
     for (const [name, value] of Object.entries(state.settings)) form.elements[name].value = value;

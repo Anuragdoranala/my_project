@@ -39,11 +39,12 @@ class FakeBroker:
         self.orders_placed, self.book, self.held = [], [], 0
         self.fill = True
         self.fail_history = False
+        self.option_data = []
 
-    def candles(self, day):
+    def candles(self, day, symbol=None):
         if self.fail_history:
             raise ConnectionError("offline")
-        return list(self.data)
+        return list(self.option_data if symbol else self.data)
 
     def prices(self, symbols):
         return {s: (self.premium if s == OPTION else self.index) for s in symbols}
@@ -226,6 +227,125 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.trade()["state"], "closed")
         self.assertEqual(self.broker.orders_placed, [(BUY, 65)])
         self.assertEqual(self.engine.snapshot()["total"], 0)
+
+
+class SlowFyersTests(unittest.TestCase):
+    """The dashboard must not wait while the bot waits on FYERS."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.waiting, self.answer = threading.Event(), threading.Event()
+        self.broker = FakeBroker()
+        self.engine = Engine(
+            Path(folder.name), clock=lambda: DAY + timedelta(minutes=16, seconds=2))
+        self.engine.broker = self.broker
+
+    def hold(self, name):
+        """Make one broker call hang until the test lets it answer."""
+        real = getattr(self.broker, name)
+
+        def slow(*args):
+            self.waiting.set()
+            self.answer.wait(5)
+            return real(*args)
+        setattr(self.broker, name, slow)
+
+    def while_waiting(self, action):
+        ticking = threading.Thread(target=self.engine.tick)
+        ticking.start()
+        self.assertTrue(self.waiting.wait(5))
+        other = threading.Thread(target=action)
+        other.start()
+        other.join(2)
+        finished = not other.is_alive()
+        self.answer.set()
+        ticking.join(5)
+        self.assertTrue(finished, "blocked while waiting on FYERS")
+
+    def test_screen_and_exit_button_answer_during_a_slow_call(self):
+        self.engine.tick()
+        self.hold("prices")
+        self.while_waiting(lambda: (self.engine.snapshot(), self.engine.exit_now()))
+        self.assertEqual(self.engine.trades[0]["reason"], "manual exit")
+        self.assertEqual(self.engine.trades[0]["state"], "closed")
+
+    def test_screen_answers_while_an_order_is_being_sent(self):
+        self.engine.set_mode("live", "LIVE")
+        self.hold("place")
+        self.while_waiting(self.engine.snapshot)
+        self.assertEqual(self.broker.orders_placed, [(BUY, 65)])
+
+    def test_settings_saved_during_an_entry_are_used(self):
+        self.hold("option")
+        self.while_waiting(
+            lambda: self.engine.change_settings({**strategy.DEFAULTS, "lots": 2}))
+        self.assertEqual(self.engine.trades, [])
+        self.engine.tick()
+        self.assertEqual(self.engine.trades[0]["quantity"], 130)
+
+
+class OvernightTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.now = DAY + timedelta(minutes=16, seconds=2)
+        self.broker = FakeBroker()
+
+    def next_day(self, mode="paper"):
+        engine = Engine(self.folder, clock=lambda: self.now)
+        engine.broker = self.broker
+        if mode == "live":
+            engine.set_mode("live", "LIVE")
+        engine.tick()
+        self.now += timedelta(days=1)
+        engine = Engine(self.folder, clock=lambda: self.now)
+        engine.broker = self.broker
+        return engine
+
+    def saved(self):
+        return json.loads((self.folder / "trades-2026-12-28.json").read_text())[0]
+
+    def test_paper_trade_gets_the_result_from_its_own_day(self):
+        engine = self.next_day()
+        self.broker.data = BREAKOUT + [candle(20, 25650)]
+        self.broker.option_data = [candle(20, 340)]
+        engine.tick()
+        trade = self.saved()
+        self.assertEqual((trade["state"], trade["reason"]), ("closed", "target"))
+        self.assertEqual((trade["index_exit"], trade["option_exit"]), (25640, 340))
+        self.assertIn("2026-12-28", engine.snapshot()["notice"])
+
+    def test_without_a_touch_it_closes_at_the_exit_time(self):
+        engine = self.next_day()
+        self.broker.option_data = [candle(360, 120, opening=110)]  # 15:15
+        engine.tick()
+        trade = self.saved()
+        self.assertEqual((trade["reason"], trade["option_exit"]), ("exit time", 110))
+
+    def test_missing_option_history_still_closes(self):
+        engine = self.next_day()
+        engine.tick()
+        self.assertEqual(self.saved()["state"], "closed")
+        self.assertIsNone(self.saved()["option_exit"])
+
+    def test_a_failed_download_is_tried_again(self):
+        engine = self.next_day()
+        self.broker.fail_history = True
+        engine.tick()
+        self.assertEqual(self.saved()["state"], "open")
+        self.broker.fail_history = False
+        self.now += timedelta(seconds=61)
+        engine.tick()
+        self.assertEqual(self.saved()["state"], "closed")
+
+    def test_old_live_trade_sends_no_order(self):
+        engine = self.next_day("live")
+        engine.tick()
+        self.assertEqual(self.broker.orders_placed, [(BUY, 65)])
+        self.assertEqual(self.saved()["reason"], "left open")
+        self.assertIn("Check your positions", engine.notice)
 
 
 class FyersDataTests(unittest.TestCase):
