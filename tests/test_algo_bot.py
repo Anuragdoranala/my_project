@@ -1,0 +1,290 @@
+import json
+import tempfile
+import threading
+import unittest
+from datetime import date, datetime, timedelta
+from http.client import HTTPConnection
+from pathlib import Path
+from types import SimpleNamespace
+
+from algo_bot import strategy
+from algo_bot.__main__ import BotServer
+from algo_bot.broker import BUY, FILLED, PENDING, REJECTED, SELL, Broker, read_options
+from algo_bot.engine import Engine
+from market import IST, Market
+
+DAY = datetime(2026, 12, 28, 9, 15, tzinfo=IST)
+OPTION = "NSE:NIFTYTEST"
+
+
+def stamp(minute):
+    """Start time of the candle `minute` minutes after 9:15."""
+    return int((DAY + timedelta(minutes=minute)).timestamp())
+
+
+def candle(minute, close, low=None, high=None, opening=None):
+    opening = close if opening is None else opening
+    return [stamp(minute), opening, high or max(opening, close),
+            low or min(opening, close), close, 0]
+
+
+# Range 25000 to 25100, so the lines are 25140 and 24960.
+RANGE = [candle(m, 25050, low=25000, high=25100) for m in range(30)]
+BREAKOUT = RANGE + [candle(30, 25150)]
+
+
+class FakeBroker:
+    def __init__(self):
+        self.data, self.index, self.premium = list(BREAKOUT), 25160.0, 100.0
+        self.orders_placed, self.book, self.held = [], [], 0
+        self.fill = True
+        self.fail_history = False
+
+    def candles(self, day):
+        if self.fail_history:
+            raise ConnectionError("offline")
+        return list(self.data)
+
+    def prices(self, symbols):
+        return {s: (self.premium if s == OPTION else self.index) for s in symbols}
+
+    def load_options(self, day):
+        pass
+
+    def option(self, day, strike, kind, expiry):
+        return {"symbol": OPTION, "strike": strike, "lot": 65, "expiry": date(2026, 12, 29)}
+
+    def orders(self, symbol, side):
+        return [o for o in self.book if o["side"] == side]
+
+    def net_quantity(self, symbol):
+        return self.held
+
+    def place(self, symbol, quantity, side):
+        self.orders_placed.append((side, quantity))
+        order = {"id": str(len(self.orders_placed)), "side": side,
+                 "status": FILLED if self.fill else PENDING,
+                 "filledQty": quantity if self.fill else 0, "tradedPrice": self.premium}
+        self.book.append(order)
+        if self.fill:
+            self.held += quantity * side
+        return order["id"]
+
+    def cancel(self, order_id):
+        for order in self.book:
+            if order["id"] == order_id:
+                order["status"] = REJECTED
+
+
+class StrategyTests(unittest.TestCase):
+    def setUp(self):
+        self.settings = dict(strategy.DEFAULTS)
+        self.now = DAY + timedelta(minutes=31, seconds=2)
+        self.box = strategy.opening_range(BREAKOUT, self.now, self.settings)
+
+    def signal(self, candles, price=25160):
+        return strategy.find_signal(candles, self.box, self.now, self.settings, price)
+
+    def test_range_and_lines(self):
+        self.assertEqual((self.box["high"], self.box["low"]), (25100, 25000))
+        self.assertEqual((self.box["buy"], self.box["sell"]), (25140, 24960))
+
+    def test_no_range_until_its_last_minute_ends(self):
+        early = DAY + timedelta(minutes=29, seconds=30)
+        self.assertIsNone(strategy.opening_range(RANGE, early, self.settings))
+
+    def test_buy_has_stop_at_range_low_and_three_times_target(self):
+        found = self.signal(BREAKOUT)
+        self.assertEqual(found["direction"], "buy")
+        self.assertEqual((found["entry"], found["stop"], found["target"]),
+                         (25160, 25000, 25640))
+
+    def test_sell_is_mirrored(self):
+        found = self.signal(RANGE + [candle(30, 24950)], price=24940)
+        self.assertEqual((found["direction"], found["stop"], found["target"]),
+                         ("sell", 25100, 24460))
+
+    def test_a_wick_beyond_the_line_is_not_a_signal(self):
+        self.assertIsNone(self.signal(RANGE + [candle(30, 25130, high=25200)]))
+
+    def test_wrong_side_stop_is_skipped(self):
+        self.assertIsNone(self.signal(BREAKOUT, price=24990))
+
+    def test_stop_wins_when_one_candle_touches_both(self):
+        trade = {"direction": "buy", "time": stamp(31), "entry": 25160,
+                 "stop": 25000, "target": 25640}
+        wide = [candle(32, 25160, low=24990, high=25700)]
+        self.assertEqual(strategy.index_exit(trade, wide, 25160, self.now, self.settings),
+                         ("stop-loss", 25000))
+
+    def test_settings_are_checked(self):
+        for bad in ({"lots": 0}, {"exit_time": "16:00"}, {"buffer_percent": "nan"}):
+            with self.assertRaises(ValueError):
+                strategy.clean_settings({**strategy.DEFAULTS, **bad})
+
+
+class EngineTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+        self.now = DAY + timedelta(minutes=31, seconds=2)
+        self.broker = FakeBroker()
+        self.engine = self.start()
+
+    def start(self):
+        engine = Engine(self.folder, clock=lambda: self.now)
+        engine.broker = self.broker
+        return engine
+
+    def later(self, seconds=60):
+        self.now += timedelta(seconds=seconds)
+        self.engine.tick()
+
+    def trade(self):
+        return self.engine.trades[-1]
+
+    def test_paper_trade_to_target_places_no_orders(self):
+        self.engine.tick()
+        self.assertEqual(self.engine.status(), "buy")
+        self.assertEqual((self.trade()["strike"], self.trade()["quantity"]), (25150, 65))
+        self.broker.index, self.broker.premium = 25650.0, 350.0
+        self.later()
+        row = self.engine.snapshot()["trades"][0]
+        self.assertEqual((self.engine.status(), row["reason"]), ("exited", "target"))
+        self.assertEqual(row["profit"], (350 - 100 - 1.5) * 65)
+        self.assertEqual(self.broker.orders_placed, [])
+
+    def test_only_one_trade_a_day_even_after_restart(self):
+        self.engine.tick()
+        self.broker.index = 24990.0
+        self.later()
+        self.assertEqual(self.engine.status(), "stopped out")
+        self.engine = self.start()
+        self.broker.index = 25160.0
+        self.later()
+        self.assertEqual(len(self.engine.trades), 1)
+
+    def test_late_start_does_not_chase_the_entry(self):
+        self.later(300)
+        self.assertEqual(self.engine.trades, [])
+        self.assertIn("missed", self.engine.message)
+
+    def test_exit_time_closes_the_trade_even_if_history_fails(self):
+        self.engine.tick()
+        self.broker.fail_history = True
+        self.now = DAY.replace(hour=15, minute=15, second=1)
+        self.engine.tick()
+        self.assertEqual(self.trade()["reason"], "exit time")
+        self.assertEqual(self.trade()["state"], "closed")
+
+    def test_live_needs_confirmation_and_no_open_trade(self):
+        with self.assertRaisesRegex(ValueError, "confirmation"):
+            self.engine.set_mode("live")
+        self.engine.tick()
+        with self.assertRaisesRegex(ValueError, "open trade"):
+            self.engine.set_mode("live", "LIVE")
+
+    def go_live(self):
+        self.engine.set_mode("live", "LIVE")
+        self.engine.tick()
+
+    def test_live_trade_buys_once_and_sells_once(self):
+        self.go_live()
+        self.later(1)
+        self.broker.index = 24990.0
+        for _ in range(5):
+            self.later(6)
+            self.broker.held = 65  # FYERS positions lagging behind the sell
+        self.assertEqual(self.broker.orders_placed, [(BUY, 65), (SELL, 65)])
+        self.assertEqual(self.trade()["state"], "closed")
+
+    def test_pending_sell_is_not_repeated(self):
+        self.go_live()
+        self.later(1)
+        self.broker.fill = False
+        self.broker.index = 24990.0
+        for _ in range(4):
+            self.later(6)
+        self.assertEqual(self.broker.orders_placed, [(BUY, 65), (SELL, 65)])
+
+    def test_restart_keeps_an_open_live_trade_live(self):
+        self.go_live()
+        self.later(1)
+        self.engine = self.start()
+        self.assertEqual(self.engine.mode, "paper")
+        self.broker.index = 24990.0
+        self.later()
+        self.assertEqual(self.broker.orders_placed[-1], (SELL, 65))
+
+    def test_unfilled_buy_is_cancelled_at_the_stop(self):
+        self.broker.fill = False
+        self.go_live()
+        self.broker.index = 24990.0
+        for _ in range(3):
+            self.later(12)
+        self.assertEqual(self.trade()["state"], "closed")
+        self.assertEqual(self.broker.orders_placed, [(BUY, 65)])
+        self.assertEqual(self.engine.snapshot()["total"], 0)
+
+
+class FyersDataTests(unittest.TestCase):
+    ROW = ("1,NIFTY 29 Dec 26 25150 CE,14,65,0.05,,0915,2026-12-24,1798538400,"
+           "NSE:NIFTY26DEC25150CE,10,11,1,NIFTY,26000,25150.0,CE,101,None,0,0.0")
+
+    def test_reads_the_symbol_file(self):
+        self.assertEqual(read_options(self.ROW), [{
+            "symbol": "NSE:NIFTY26DEC25150CE", "lot": 65, "expiry": date(2026, 12, 29),
+            "strike": 25150, "type": "CE"}])
+
+    def test_picks_this_week_or_next(self):
+        broker = Broker(Market(SimpleNamespace()))
+        broker.options_day = DAY.date()
+        broker.options = [{"expiry": date(2026, 12, d), "strike": 25150, "type": "CE",
+                           "symbol": str(d), "lot": 65} for d in (31, 29)]
+        for choice, symbol in (("current", "29"), ("next", "31")):
+            self.assertEqual(
+                broker.option(DAY.date(), 25150, "CE", choice)["symbol"], symbol)
+
+    def test_positions_is_called_without_data(self):
+        class Client:
+            def positions(self):
+                return {"s": "ok", "netPositions": [
+                    {"symbol": "A", "netQty": 65, "productType": "INTRADAY"}]}
+        self.assertEqual(Broker(Market(Client())).net_quantity("A"), 65)
+
+
+class BotServerTests(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        service = SimpleNamespace(market=None)
+        self.server = BotServer(("127.0.0.1", 0), service, Engine(Path(folder.name)))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def request(self, method, path, body=None, origin="http://localhost:5000"):
+        connection = HTTPConnection("127.0.0.1", self.server.server_port, timeout=5)
+        self.addCleanup(connection.close)
+        connection.request(method, path, body=body and json.dumps(body), headers={
+            "Host": "localhost:5000", "Origin": origin,
+            "Content-Type": "application/json"})
+        response = connection.getresponse()
+        return response.status, response.read()
+
+    def test_pages_and_state(self):
+        for path in ("/", "/dashboard", "/bot.js", "/bot.css"):
+            self.assertEqual(self.request("GET", path)[0], 200, path)
+        self.assertEqual(json.loads(self.request("GET", "/api/state")[1])["mode"], "paper")
+        self.assertEqual(self.request("GET", "/algo_bot/engine.py")[0], 404)
+
+    def test_live_switch_is_protected(self):
+        body = {"mode": "live", "confirm": "LIVE"}
+        self.assertEqual(
+            self.request("POST", "/api/mode", body, origin="https://evil.example")[0], 403)
+        self.assertEqual(self.request("POST", "/api/mode", body)[0], 400)  # not logged in
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -104,13 +104,15 @@ class Market:
         )
         return cls(client, CandleCache(Path(__file__).with_name("market_cache.db")))
 
-    def _call(self, method: str, data: dict) -> dict:
+    def _call(self, method: str, data: dict | None) -> dict:
         with self.lock:
             # FYERS limits request rates.
             time.sleep(max(0.0, self.last_call + 0.15 - time.monotonic()))
             self.session.failed = False
             try:
-                response = getattr(self.client, method)(data=data)
+                call = getattr(self.client, method)
+                # A few SDK methods, such as positions(), take no data.
+                response = call() if data is None else call(data=data)
             finally:
                 self.last_call = time.monotonic()
             if self.session.failed:
