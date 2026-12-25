@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Market Dashboard</title>
     <link rel="stylesheet" href="dashboard.css" />
+    <script src="indicators.js" defer></script>
     <script src="dashboard.js" defer></script>
   </head>
   <body>
@@ -53,12 +54,15 @@
           <label><input id="sma" type="checkbox" checked /> <span class="sma">SMA 20</span></label>
           <label><input id="ema" type="checkbox" checked /> <span class="ema">EMA 50</span></label>
           <label><input id="rsi" type="checkbox" checked /> <span class="rsi">RSI 14</span></label>
+          <label><input id="bb" type="checkbox" /> <span class="bb">Bollinger 20, 2</span></label>
+          <label><input id="vwap" type="checkbox" /> <span class="vwap">VWAP (intraday)</span></label>
+          <label><input id="macd" type="checkbox" /> <span class="macd">MACD 12, 26, 9</span></label>
           <label>Go to date <input id="goto" type="date" /></label>
-          <span>Scroll to zoom, drag to see older candles</span>
+          <span>Scroll or +/- to zoom, drag or arrow keys to move</span>
         </div>
         <div id="ohlc" class="muted">&nbsp;</div>
         <div class="chart-box">
-          <canvas id="chart" aria-label="Candlestick chart"></canvas>
+          <canvas id="chart" tabindex="0" aria-label="Candlestick chart"></canvas>
           <p id="chart-empty" class="muted">No chart data yet</p>
         </div>
       </section>
@@ -73,10 +77,17 @@
           <option value="volume">Volume spike (2x average)</option>
           <option value="gainers">Gainers (up 2% or more)</option>
           <option value="losers">Losers (down 2% or more)</option>
+          <option value="high1y">1-year closing high</option>
+          <option value="uptrend">Uptrend (price &gt; 50 &gt; 200-day average)</option>
+          <option value="macdUp">MACD crossed up</option>
+          <option value="macdDown">MACD crossed down</option>
+          <option value="bbUpper">Above upper Bollinger band</option>
+          <option value="bbLower">Below lower Bollinger band</option>
         </select>
         <button id="scan" type="button" class="primary">Run scan</button>
         <div id="scan-note" class="muted">Scans the stocks shown on the left, using daily candles.</div>
         <ul id="results" class="rows"></ul>
+        <button id="export" type="button" disabled>Download CSV</button>
       </aside>
     </main>
   </body>

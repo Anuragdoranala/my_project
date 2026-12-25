@@ -6,6 +6,7 @@ import threading
 import time
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from statistics import pstdev
 
 import requests
 from fyers_apiv3 import fyersModel
@@ -14,6 +15,9 @@ from cache import CandleCache
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SYMBOL_URL = "https://public.fyers.in/sym_details/{}_CM.csv"
+
+# FYERS error codes that mean the access token no longer works.
+TOKEN_ERRORS = {-8, -15, -16, -17}
 
 # Index members change a few times a year; edit these lists when they do.
 NIFTY50 = """ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE
@@ -46,6 +50,10 @@ TIMEFRAMES = {
 }
 
 
+class SessionExpired(Exception):
+    """The FYERS login is no longer valid; the user has to log in again."""
+
+
 class Market:
     def __init__(self, client, cache: CandleCache | None = None) -> None:
         self.client = client
@@ -74,6 +82,8 @@ class Market:
                 response = getattr(self.client, method)(data=data)
             finally:
                 self.last_call = time.monotonic()
+        if isinstance(response, dict) and response.get("code") in TOKEN_ERRORS:
+            raise SessionExpired("Your FYERS login expired. Log in again.")
         if not isinstance(response, dict) or response.get("s") not in ("ok", "no_data"):
             message = response.get("message") if isinstance(response, dict) else None
             raise ValueError(f"FYERS: {message or 'unexpected response'}")
@@ -121,6 +131,7 @@ class Market:
                     "price": values["lp"],
                     "change": values.get("ch", 0),
                     "percent": values.get("chp", 0),
+                    "volume": values.get("volume", 0),
                 }
         return result
 
@@ -148,22 +159,29 @@ class Market:
         # FYERS allows 100 days per intraday request and 366 per daily request.
         longest = 366 if resolution == "D" else 100
         found = {}
+        # Newest first: FYERS rejects dates that are too old with "Invalid input".
         while start <= end:
-            last = min(end, start + timedelta(days=longest - 1))
-            response = self._call(
-                "history",
-                {
-                    "symbol": symbol,
-                    "resolution": resolution,
-                    "date_format": "1",
-                    "range_from": str(start),
-                    "range_to": str(last),
-                    "cont_flag": "1",
-                },
-            )
+            first = max(start, end - timedelta(days=longest - 1))
+            try:
+                response = self._call(
+                    "history",
+                    {
+                        "symbol": symbol,
+                        "resolution": resolution,
+                        "date_format": "1",
+                        "range_from": str(first),
+                        "range_to": str(end),
+                        "cont_flag": "1",
+                    },
+                )
+            except ValueError as error:
+                # Keep the newer candles already received; other errors still count.
+                if found and "Invalid input" in str(error):
+                    break
+                raise
             for candle in response.get("candles", []):
                 found[candle[0]] = candle
-            start = last + timedelta(days=1)
+            end = first - timedelta(days=1)
         return found
 
     def _cached(self, symbol: str, resolution: str, start: date, today: date) -> dict:
@@ -247,6 +265,43 @@ def rsi(closes: list[float], period: int = 14) -> float:
     return 100 - 100 / (1 + gain / loss)
 
 
+def ema(values: list[float], period: int) -> list[float]:
+    """Exponential average, seeded with the simple average of the first period."""
+    if len(values) < period:
+        return []
+    result = [sum(values[:period]) / period]
+    for value in values[period:]:
+        result.append(result[-1] + (value - result[-1]) * 2 / (period + 1))
+    return result
+
+
+def macd_cross(closes: list[float]) -> int:
+    """1 if MACD (12, 26, 9) crossed above its signal today, -1 if below, else 0."""
+    slow = ema(closes, 26)
+    if not slow:
+        return 0
+    line = [fast - s for fast, s in zip(ema(closes, 12)[14:], slow)]
+    signal = ema(line, 9)
+    if len(signal) < 2:
+        return 0
+    before, now = line[-2] - signal[-2], line[-1] - signal[-1]
+    if before <= 0 < now:
+        return 1
+    return -1 if before >= 0 > now else 0
+
+
+def atr(candles: list, period: int = 14) -> float:
+    """Average true range: how far the price typically moves in a day."""
+    ranges = [
+        max(c[2] - c[3], abs(c[2] - p[4]), abs(c[3] - p[4]))
+        for p, c in zip(candles, candles[1:])
+    ]
+    value = sum(ranges[:period]) / period
+    for true_range in ranges[period:]:
+        value = (value * (period - 1) + true_range) / period
+    return value
+
+
 def analyse(candles: list) -> dict | None:
     """Daily-candle signals. Candle: [time, open, high, low, close, volume]."""
     if len(candles) < 22:
@@ -257,6 +312,8 @@ def analyse(candles: list) -> dict | None:
     average = sum(closes[-20:]) / 20
     previous_average = sum(closes[-21:-1]) / 20
     average_volume = sum(volumes[-21:-1]) / 20
+    deviation = pstdev(closes[-20:])
+    cross = macd_cross(closes)
     return {
         "price": last,
         "percent": (last / previous - 1) * 100 if previous else 0,
@@ -264,4 +321,13 @@ def analyse(candles: list) -> dict | None:
         "volume": volumes[-1] / average_volume if average_volume else 0,
         "breakout": last > max(closes[-21:-1]),
         "cross": previous <= previous_average and last > average,
+        "macd_up": cross == 1,
+        "macd_down": cross == -1,
+        "bb_upper": last > average + 2 * deviation,
+        "bb_lower": last < average - 2 * deviation,
+        "atr": atr(candles) / last * 100 if last else 0,
+        # These two need most of a year of candles.
+        "high_1y": len(closes) >= 200 and last >= max(closes),
+        "uptrend": len(closes) >= 200
+        and last > sum(closes[-50:]) / 50 > sum(closes[-200:]) / 200,
     }

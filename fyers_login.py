@@ -1,6 +1,9 @@
+import errno
 import json
 import os
 import secrets
+import sys
+import traceback
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -9,7 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from dotenv import load_dotenv
 from fyers_apiv3 import fyersModel
 
-from market import Market
+from market import Market, SessionExpired
 
 
 BIND_HOST = "127.0.0.1"
@@ -97,9 +100,22 @@ class LocalHTTPServer(ThreadingHTTPServer):
         self.service = service
         super().__init__(address, RequestHandler)
 
+    def handle_error(self, request, client_address) -> None:
+        # The browser dropping a request (reload, closed tab) is not a fault.
+        if isinstance(sys.exc_info()[1], ConnectionError):
+            return
+        super().handle_error(request, client_address)
+
 
 class RequestHandler(BaseHTTPRequestHandler):
     server: LocalHTTPServer
+
+    def end_headers(self) -> None:
+        # Only this app's own files may run here, and no site may frame it.
+        self.send_header("Content-Security-Policy", "default-src 'self'; frame-ancestors 'none'")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "no-referrer")
+        super().end_headers()
 
     def do_GET(self) -> None:
         url = urlparse(self.path)
@@ -114,6 +130,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "/dashboard": ("dashboard.html", "text/html; charset=utf-8"),
             "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
             "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
+            "/indicators.js": ("indicators.js", "text/javascript; charset=utf-8"),
         }
         if path not in files:
             self.send_error(404)
@@ -156,11 +173,20 @@ class RequestHandler(BaseHTTPRequestHandler):
             else:
                 self._send_json(404, {"error": "Unknown local app action."})
                 return
+        except SessionExpired as error:
+            self.server.service.market = None
+            self._send_json(401, {"error": str(error)})
+            return
         except ValueError as error:
             self._send_json(400, {"error": str(error)})
             return
         except OSError:
             self._send_json(502, {"error": "Could not reach FYERS. Check your internet."})
+            return
+        except Exception:
+            # Keep the details in the terminal and still answer the browser.
+            traceback.print_exc()
+            self._send_json(500, {"error": "Something went wrong. See the terminal."})
             return
         self._send_json(200, result)
 
@@ -236,8 +262,16 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 def main() -> None:
     service = FyersLogin()
-    server = LocalHTTPServer((BIND_HOST, PORT), service)
     app_url = f"{LOCAL_ORIGIN}/"
+    try:
+        server = LocalHTTPServer((BIND_HOST, PORT), service)
+    except OSError as error:
+        if error.errno not in (errno.EADDRINUSE, 10048):  # 10048 is Windows
+            raise
+        raise SystemExit(
+            f"Port {PORT} is already in use, probably by another copy of this app. "
+            f"Use it at {app_url} or stop it first, then run this again."
+        )
     print(f"Local FYERS login app running at {app_url}")
     print("Keep this terminal open. Press Ctrl+C to stop the server.")
     webbrowser.open(app_url)

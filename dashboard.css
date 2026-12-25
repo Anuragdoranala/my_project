@@ -237,6 +237,18 @@ aside .tabs button {
   color: #c792ea;
 }
 
+.bb {
+  color: #8b93b8;
+}
+
+.vwap {
+  color: #f78fb3;
+}
+
+.macd {
+  color: #4fc3f7;
+}
+
 .chart-box {
   position: relative;
   flex: 1;

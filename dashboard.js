@@ -46,6 +46,13 @@ const number = (value) =>
   value.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const percent = (value) => `${value >= 0 ? "+" : ""}${value.toFixed(2)}%`;
 const tone = (value) => (value >= 0 ? "up" : "down");
+// Volume in Indian units: thousand, lakh and crore.
+function shortVolume(value) {
+  for (const [size, unit] of [[1e7, "Cr"], [1e5, "L"], [1e3, "K"]]) {
+    if (value >= size) return `${(value / size).toFixed(2)}${unit}`;
+  }
+  return String(value);
+}
 
 async function api(path, params) {
   const response = await fetch(`/api/${path}?${new URLSearchParams(params)}`);
@@ -129,7 +136,12 @@ function renderStocks(quotes) {
     ...state.stocks.map((stock) => {
       const quote = quotes[stock.symbol];
       return quote
-        ? stockRow(stock, number(quote.price), percent(quote.percent), tone(quote.percent))
+        ? stockRow(
+            stock,
+            number(quote.price),
+            percent(quote.percent) + (quote.volume ? `  Vol ${shortVolume(quote.volume)}` : ""),
+            tone(quote.percent)
+          )
         : stockRow(stock, "-", "", "");
     })
   );
@@ -260,38 +272,6 @@ function clock(timestamp) {
   });
 }
 
-// Each indicator returns one value per candle, or null until it has enough data.
-function sma(values, period) {
-  let sum = 0;
-  return values.map((value, i) => {
-    sum += value - (i >= period ? values[i - period] : 0);
-    return i >= period - 1 ? sum / period : null;
-  });
-}
-
-function ema(values, period) {
-  let average = null;
-  return values.map((value, i) => {
-    if (i === period - 1) average = values.slice(0, period).reduce((a, b) => a + b) / period;
-    else if (i >= period) average += (value - average) * (2 / (period + 1));
-    return average;
-  });
-}
-
-function rsi(values, period) {
-  let gain = 0;
-  let loss = 0;
-  return values.map((value, i) => {
-    if (i === 0) return null;
-    const change = value - values[i - 1];
-    const weight = Math.min(i, period);
-    gain += (Math.max(change, 0) - gain) / weight;
-    loss += (Math.max(-change, 0) - loss) / weight;
-    if (i < period) return null;
-    return loss ? 100 - 100 / (1 + gain / loss) : gain ? 100 : 50;
-  });
-}
-
 function drawLine(values, color, step, y) {
   context.strokeStyle = color;
   context.lineWidth = 1.5;
@@ -338,8 +318,13 @@ function draw() {
   const low = Math.min(...extra, ...candles.map((c) => c[3]));
   const span = high - low || 1;
   const showRsi = $("rsi").checked;
-  const priceBottom = height * (showRsi ? 0.54 : 0.72);
-  const volumeBase = showRsi ? height * 0.68 : height - bottom;
+  const showMacd = $("macd").checked;
+  // RSI and MACD each take a pane under the volume bars.
+  const panes = showRsi + showMacd;
+  const paneHeight = panes ? height * (panes === 2 ? 0.17 : 0.24) : 0;
+  const volumeBase = height - bottom - panes * paneHeight - (panes ? 8 : 0);
+  const volumeHeight = height * (panes === 2 ? 0.08 : 0.12);
+  const priceBottom = volumeBase - volumeHeight - 8;
   // Indicators use the full history, then are cut to the visible candles.
   const closes = state.candles.map((c) => c[4]);
   const visible = (values) => values.slice(end - candles.length, end);
@@ -375,7 +360,7 @@ function draw() {
     context.stroke();
     context.fillRect(x - body / 2, y(Math.max(open, close)), body,
       Math.max(1, Math.abs(y(open) - y(close))));
-    const bar = (volume / maxVolume) * height * (showRsi ? 0.11 : 0.16);
+    const bar = (volume / maxVolume) * volumeHeight;
     context.globalAlpha = 0.45;
     context.fillRect(x - body / 2, volumeBase - bar, body, bar);
     context.globalAlpha = 1;
@@ -388,22 +373,60 @@ function draw() {
   context.clip();
   if ($("sma").checked) drawLine(visible(sma(closes, 20)), "#ffc857", step, y);
   if ($("ema").checked) drawLine(visible(ema(closes, 50)), "#6ea8ff", step, y);
+  if ($("bb").checked) {
+    const bands = bollinger(closes, 20, 2);
+    drawLine(visible(bands.upper), "#8b93b8", step, y);
+    drawLine(visible(bands.lower), "#8b93b8", step, y);
+  }
+  // VWAP restarts every day, so it means nothing on daily or longer candles.
+  if (intraday && $("vwap").checked) drawLine(visible(vwap(state.candles)), "#f78fb3", step, y);
   context.restore();
 
   const strength = visible(rsi(closes, 14));
   if (showRsi) {
-    const rsiTop = height * 0.71;
-    const rsiY = (value) => rsiTop + ((100 - value) / 100) * (height - bottom - rsiTop);
+    const rsiTop = height - bottom - panes * paneHeight;
+    const rsiY = (value) => rsiTop + ((100 - value) / 100) * paneHeight;
     context.fillStyle = "#9aa6bf";
     context.strokeStyle = "#232c47";
-    for (const level of [70, 30]) {
+    // In a short pane only 40, 50 and 60 are numbered, so the labels don't collide.
+    const roomy = paneHeight >= 110;
+    for (const level of [70, 60, 50, 40, 30]) {
       context.beginPath();
       context.moveTo(0, rsiY(level));
       context.lineTo(width - right, rsiY(level));
       context.stroke();
-      context.fillText(level, width - right + 8, rsiY(level) + 4);
+      if (roomy || (level >= 40 && level <= 60)) {
+        context.fillText(level, width - right + 8, rsiY(level) + 4);
+      }
     }
     drawLine(strength, "#c792ea", step, rsiY);
+  }
+
+  if (showMacd) {
+    const all = macd(closes);
+    const line = visible(all.line);
+    const signal = visible(all.signal);
+    const histogram = visible(all.histogram);
+    const limit = Math.max(...[...line, ...signal, ...histogram].map((v) => Math.abs(v ?? 0))) || 1;
+    const middle = height - bottom - paneHeight / 2;
+    const macdY = (value) => middle - (value / limit) * (paneHeight / 2 - 4);
+    context.strokeStyle = "#232c47";
+    context.beginPath();
+    context.moveTo(0, middle);
+    context.lineTo(width - right, middle);
+    context.stroke();
+    context.fillStyle = "#9aa6bf";
+    context.fillText("MACD", width - right + 8, middle + 4);
+    context.globalAlpha = 0.45;
+    histogram.forEach((value, i) => {
+      if (value === null) return;
+      context.fillStyle = value >= 0 ? "#22c7a9" : "#ff6b6b";
+      context.fillRect(i * step + step * 0.2, Math.min(middle, macdY(value)),
+        Math.max(1, step * 0.6), Math.abs(macdY(value) - middle));
+    });
+    context.globalAlpha = 1;
+    drawLine(line, "#4fc3f7", step, macdY);
+    drawLine(signal, "#ffc857", step, macdY);
   }
 
   context.fillStyle = "#9aa6bf";
@@ -453,6 +476,10 @@ function draw() {
     context.fillText(tag, tagLeft + 6, height - bottom + 15);
   }
   const [time, open, peak, trough, close, volume] = shown;
+  // Names the volume bars and gives the figure for the hovered (or newest) candle.
+  context.fillStyle = "#9aa6bf";
+  context.fillText(`Volume ${shortVolume(volume)}`, 4, volumeBase - volumeHeight + 8);
+  context.fillText(shortVolume(maxVolume), width - right + 8, volumeBase - volumeHeight + 10);
   $("ohlc").textContent =
     `${label(time, intraday)}   O ${number(open)}   H ${number(peak)}` +
     `   L ${number(trough)}   C ${number(close)}   Vol ${volume.toLocaleString("en-IN")}` +
@@ -468,13 +495,25 @@ const filters = {
   volume: (row) => row.volume >= 2,
   gainers: (row) => row.percent >= 2,
   losers: (row) => row.percent <= -2,
+  high1y: (row) => row.high_1y,
+  uptrend: (row) => row.uptrend,
+  macdUp: (row) => row.macd_up,
+  macdDown: (row) => row.macd_down,
+  bbUpper: (row) => row.bb_upper,
+  bbLower: (row) => row.bb_lower,
 };
+
+function matchingRows() {
+  return state.scanRows
+    .filter(filters[$("scan-type").value])
+    .sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent));
+}
 
 function renderScan() {
   if (!state.scanRows.length) return;
   const type = $("scan-type").value;
-  const matches = state.scanRows.filter(filters[type]);
-  matches.sort((a, b) => Math.abs(b.percent) - Math.abs(a.percent));
+  const matches = matchingRows();
+  $("export").disabled = !matches.length;
   $("scan-note").textContent = `${matches.length} of ${state.scanRows.length} stocks match.`;
   $("results").replaceChildren(
     ...matches.map((row) => {
@@ -492,6 +531,7 @@ function clearScan() {
   state.scanRequest++;
   state.scanRows = [];
   $("results").replaceChildren();
+  $("export").disabled = true;
   $("scan").disabled = false;
   $("scan-note").textContent = "Scans the stocks shown on the left, using daily candles.";
 }
@@ -519,14 +559,58 @@ $("scan").addEventListener("click", async () => {
   }
 });
 
-function setExchange(exchange) {
+$("export").addEventListener("click", () => {
+  const rows = matchingRows().map((row) => [
+    row.symbol, row.price, row.percent.toFixed(2), row.rsi.toFixed(1),
+    row.volume.toFixed(2), row.atr.toFixed(2),
+  ]);
+  const header = ["Symbol", "Price", "Change %", "RSI 14", "Volume x average", "ATR %"];
+  const csv = [header, ...rows].map((row) => row.join(",")).join("\r\n");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  link.download = `scan-${$("scan-type").value}-${new Date().toISOString().slice(0, 10)}.csv`;
+  link.click();
+  URL.revokeObjectURL(link.href);
+});
+
+// Chart and scanner choices are remembered between visits.
+const toggles = ["sma", "ema", "rsi", "bb", "vwap", "macd"];
+
+function savedSettings() {
+  try {
+    return JSON.parse(localStorage.getItem("dashboard")) || {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSettings() {
+  localStorage.setItem("dashboard", JSON.stringify({
+    exchange: state.exchange,
+    list: $("list").value,
+    timeframe: state.timeframe,
+    scan: $("scan-type").value,
+    toggles: Object.fromEntries(toggles.map((id) => [id, $(id).checked])),
+  }));
+}
+
+function setTimeframe(timeframe) {
+  state.timeframe = timeframe;
+  document.querySelectorAll("[data-timeframe]").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.timeframe === timeframe));
+  });
+}
+
+function setExchange(exchange, list) {
   state.exchange = exchange;
   document.querySelectorAll("[data-exchange]").forEach((button) => {
     button.setAttribute("aria-pressed", String(button.dataset.exchange === exchange));
   });
   $("list").replaceChildren(...lists[exchange].map(([id, name]) => new Option(name, id)));
+  if (lists[exchange].some(([id]) => id === list)) $("list").value = list;
   $("search").value = "";
   state.selected = null;
+  saveSettings();
   loadList();
 }
 
@@ -536,10 +620,8 @@ document.querySelectorAll("[data-exchange]").forEach((button) => {
 
 document.querySelectorAll("[data-timeframe]").forEach((button) => {
   button.addEventListener("click", () => {
-    state.timeframe = button.dataset.timeframe;
-    document.querySelectorAll("[data-timeframe]").forEach((other) => {
-      other.setAttribute("aria-pressed", String(other === button));
-    });
+    setTimeframe(button.dataset.timeframe);
+    saveSettings();
     loadChart();
   });
 });
@@ -551,9 +633,22 @@ $("search").addEventListener("input", () => {
 });
 $("list").addEventListener("change", () => {
   state.selected = null;
+  saveSettings();
   loadList();
 });
-$("scan-type").addEventListener("change", renderScan);
+$("scan-type").addEventListener("change", () => {
+  saveSettings();
+  renderScan();
+});
+canvas.addEventListener("keydown", (event) => {
+  if (event.key === "ArrowLeft") state.offset += 5;
+  else if (event.key === "ArrowRight") state.offset -= 5;
+  else if (event.key === "+" || event.key === "=") zoom(1.15);
+  else if (event.key === "-") zoom(1 / 1.15);
+  else return;
+  event.preventDefault();
+  draw();
+});
 canvas.addEventListener("pointerdown", (event) => {
   state.drag = { x: event.clientX, offset: state.offset };
   canvas.setPointerCapture(event.pointerId);
@@ -581,12 +676,19 @@ canvas.addEventListener("mouseleave", () => {
   draw();
 });
 new ResizeObserver(draw).observe(canvas);
-["sma", "ema", "rsi"].forEach((id) => $(id).addEventListener("change", draw));
+toggles.forEach((id) => $(id).addEventListener("change", () => {
+  saveSettings();
+  draw();
+}));
 canvas.addEventListener("wheel", (event) => {
   event.preventDefault();
-  state.slot = Math.min(30, Math.max(3, state.slot * (event.deltaY < 0 ? 1.15 : 1 / 1.15)));
+  zoom(event.deltaY < 0 ? 1.15 : 1 / 1.15);
   draw();
 }, { passive: false });
+
+function zoom(factor) {
+  state.slot = Math.min(30, Math.max(3, state.slot * factor));
+}
 
 // Prices every 5 seconds, candles every 10. Paused while the tab is hidden.
 let tick = 0;
@@ -606,4 +708,12 @@ setTimeout(refresh, 5000);
 
 renderIndices({});
 refreshIndices().catch(showError);
-setExchange("NSE");
+const saved = savedSettings();
+toggles.forEach((id) => {
+  if (typeof saved.toggles?.[id] === "boolean") $(id).checked = saved.toggles[id];
+});
+if (saved.timeframe && document.querySelector(`[data-timeframe="${CSS.escape(saved.timeframe)}"]`)) {
+  setTimeframe(saved.timeframe);
+}
+if (Object.hasOwn(filters, saved.scan)) $("scan-type").value = saved.scan;
+setExchange(Object.hasOwn(lists, saved.exchange) ? saved.exchange : "NSE", saved.list);
