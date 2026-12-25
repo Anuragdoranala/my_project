@@ -12,7 +12,7 @@ from statistics import pstdev
 import requests
 from fyers_apiv3 import fyersModel
 
-from cache import CandleCache
+from fyers_cache import CandleCache
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SYMBOL_URL = "https://public.fyers.in/sym_details/{}_CM.csv"

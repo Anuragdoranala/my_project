@@ -14,8 +14,8 @@ from fyers_apiv3 import fyersModel
 # Lets this file also be run on its own, not only through unittest discover.
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from cache import CandleCache
-from market import (
+from fyers_cache import CandleCache
+from fyers_market import (
     ORDER_LIMIT, READ_LIMIT, TIMEOUT, FyersSession, Market, SessionExpired, analyse, combine, macd_cross, rsi,
 )
 

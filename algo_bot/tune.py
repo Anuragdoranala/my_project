@@ -5,7 +5,7 @@ import traceback
 from datetime import datetime, timedelta
 from itertools import product
 
-from market import IST, Market
+from fyers_market import IST, Market
 
 from . import strategy
 from .broker import INDEX

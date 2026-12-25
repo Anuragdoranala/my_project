@@ -14,7 +14,9 @@ function setBusy(busy) {
 
 async function postJson(path, data) {
   const { protocol, hostname } = window.location;
-  if (protocol !== "http:" || hostname !== "localhost") {
+  const local = protocol === "http:" && hostname === "localhost";
+  // A tunnel serves the app over https; the server still checks the host.
+  if (!local && protocol !== "https:") {
     throw new Error(
       "Open the local app at the address shown in its terminal (not Live Server)."
     );

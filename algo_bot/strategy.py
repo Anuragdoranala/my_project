@@ -18,6 +18,7 @@ DEFAULTS = {
     "exit_time": "15:15",
     "lots": 1,
     "expiry": "current",   # current or next week
+    "max_loss": 5000,      # rupees on the option; the day's loss limit (one trade a day)
 }
 
 
@@ -32,6 +33,7 @@ def clean_settings(values: dict) -> dict:
             "exit_time": datetime.strptime(values["exit_time"], "%H:%M").strftime("%H:%M"),
             "lots": int(values["lots"]),
             "expiry": str(values["expiry"]),
+            "max_loss": int(values.get("max_loss", DEFAULTS["max_loss"])),
         }
     except (KeyError, TypeError, ValueError):
         raise ValueError("Fill in every setting with a valid value.") from None
@@ -49,6 +51,8 @@ def clean_settings(values: dict) -> dict:
         raise ValueError("Lots must be 1 to 50.")
     if result["expiry"] not in ("current", "next"):
         raise ValueError("Unknown expiry choice.")
+    if not 500 <= result["max_loss"] <= 500000:
+        raise ValueError("Daily loss limit must be ₹500 to ₹5,00,000.")
     return result
 
 

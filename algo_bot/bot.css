@@ -5,9 +5,17 @@ h2 { font-size: 16px; }
 .pill { padding: 4px 12px; border-radius: 99px; background: #232c47; text-transform: uppercase; font-weight: 600; }
 .pill.buy { background: #137a67; }
 .pill.sell, .pill.stopped { background: #a23a3a; }
-.switch { margin-left: auto; font-weight: 700; cursor: pointer; }
+#mode { margin-left: auto; font-weight: 700; }
+#live { background: #c94b4b; font-weight: 700; }
+.checks { list-style: none; margin: 0; padding: 0; }
+.checks li { padding: 3px 0; }
+#login { color: #ffc857; font-weight: 700; }
+#fullscreen { background: #38446b; }
+#chart { width: 100%; height: clamp(360px, 62vh, 900px); display: block; }
+body.live #live { background: #38446b; }
 body.live header { background: #5a1d1d; }
 #alert { margin: 0; padding: 0 20px; color: #ffc857; }
+#alert.danger { background: #c94b4b; color: #fff; padding: 10px 20px; font-weight: 700; }
 main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap: 12px; padding: 12px; }
 section { background: #141a2e; border: 1px solid #232c47; border-radius: 10px; padding: 12px; }
 .full { grid-column: 1 / -1; }

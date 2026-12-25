@@ -5,6 +5,7 @@ import secrets
 import sys
 import traceback
 import webbrowser
+from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -12,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 from dotenv import load_dotenv
 from fyers_apiv3 import fyersModel
 
-from market import Market, SessionExpired
+from fyers_market import IST, Market, SessionExpired
 
 
 BIND_HOST = "127.0.0.1"
@@ -20,6 +21,30 @@ APP_HOST = "localhost"
 DEFAULT_PORT = 5000
 MAX_REQUEST_SIZE = 8192
 PROJECT_DIR = Path(__file__).resolve().parent
+# Today's FYERS login, kept so a restart does not ask for a new one. It is a
+# secret: never share this file or commit it.
+SESSION_FILE = PROJECT_DIR / "fyers_session.json"
+
+
+def save_session(client_id: str, token: str) -> None:
+    today = str(datetime.now(IST).date())
+    data = {"client_id": client_id, "token": token, "day": today}
+    try:
+        SESSION_FILE.write_text(json.dumps(data), "utf-8")
+    except OSError:
+        pass  # the login still works; it is just asked again after a restart
+
+
+def load_session(client_id: str, day: str | None = None) -> str | None:
+    """The saved token, if it was made today (IST) for this same client."""
+    try:
+        saved = json.loads(SESSION_FILE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    today = day or str(datetime.now(IST).date())
+    if saved.get("client_id") == client_id and saved.get("day") == today and saved.get("token"):
+        return saved["token"]
+    return None
 
 
 def port_from(redirect_uri: str) -> int:
@@ -34,16 +59,41 @@ def port_from(redirect_uri: str) -> int:
     return port
 
 
+def public_origin_from(redirect_uri: str) -> str | None:
+    """The https origin of a tunnel redirect URI such as https://name.devtunnels.ms/, or None."""
+    try:
+        url = urlparse(redirect_uri)
+        url.port  # raises ValueError for a broken port
+    except ValueError:
+        return None
+    if (
+        url.scheme != "https"
+        or not url.hostname
+        or "@" in url.netloc
+        or url.path not in ("", "/")
+        or url.params
+        or url.query
+        or url.fragment
+    ):
+        return None
+    return f"https://{url.netloc}"
+
+
 load_dotenv(PROJECT_DIR / ".env")
-PORT = port_from(os.getenv("FYERS_REDIRECT_URI", "").strip())
+REDIRECT_URI = os.getenv("FYERS_REDIRECT_URI", "").strip()
+PORT = port_from(REDIRECT_URI)
 LOCAL_ORIGIN = f"http://{APP_HOST}:{PORT}"
+# A tunnel that forwards to this app. Only the login steps accept its address.
+TUNNEL_ORIGIN = public_origin_from(REDIRECT_URI)
+LOGIN_HOSTS = {f"{APP_HOST}:{PORT}"} | ({urlparse(TUNNEL_ORIGIN).netloc} if TUNNEL_ORIGIN else set())
+LOGIN_ORIGINS = {LOCAL_ORIGIN} | ({TUNNEL_ORIGIN} if TUNNEL_ORIGIN else set())
 
 
 class FyersLogin:
     def __init__(self) -> None:
         self.client_id = os.getenv("FYERS_APP_ID", "").strip()
         self.secret_key = os.getenv("FYERS_APP_SECRET", "").strip()
-        self.redirect_uri = os.getenv("FYERS_REDIRECT_URI", "").strip()
+        self.redirect_uri = REDIRECT_URI
         self.session = None
         self.state = None
         self.market = None  # set after login; kept in memory only
@@ -52,11 +102,16 @@ class FyersLogin:
             raise SystemExit(
                 "Set FYERS_APP_ID, FYERS_APP_SECRET, and FYERS_REDIRECT_URI in .env."
             )
-        if self.redirect_uri != f"{LOCAL_ORIGIN}/":
+        allowed_redirects = {f"{LOCAL_ORIGIN}/"} | ({f"{TUNNEL_ORIGIN}/"} if TUNNEL_ORIGIN else set())
+        if self.redirect_uri not in allowed_redirects:
             raise SystemExit(
-                f"Set FYERS_REDIRECT_URI to {LOCAL_ORIGIN}/ and register that exact "
+                f"Set FYERS_REDIRECT_URI to {LOCAL_ORIGIN}/ or to an https tunnel address "
+                "such as https://name.devtunnels.ms/, and register that exact "
                 "redirect URI in your FYERS app."
             )
+        saved = load_session(self.client_id)
+        if saved:
+            self.market = Market.connect(self.client_id, saved)
 
     def start(self) -> str:
         state = secrets.token_urlsafe(24)
@@ -105,6 +160,7 @@ class FyersLogin:
             )
             raise ValueError(f"FYERS token generation failed: {message}")
         self.market = Market.connect(self.client_id, response["access_token"])
+        save_session(self.client_id, response["access_token"])
 
 
 class LocalHTTPServer(ThreadingHTTPServer):
@@ -146,6 +202,7 @@ class RequestHandler(BaseHTTPRequestHandler):
             "/dashboard.css": ("dashboard.css", "text/css; charset=utf-8"),
             "/dashboard.js": ("dashboard.js", "text/javascript; charset=utf-8"),
             "/indicators.js": ("indicators.js", "text/javascript; charset=utf-8"),
+            "/icon.svg": ("algo_bot/icon.svg", "image/svg+xml"),
         }
         if path not in files:
             self.send_error(404)
@@ -207,8 +264,8 @@ class RequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         if (
-            self.headers.get("Origin") != LOCAL_ORIGIN
-            or self.headers.get("Host") != f"{APP_HOST}:{PORT}"
+            self.headers.get("Origin") not in LOGIN_ORIGINS
+            or self.headers.get("Host") not in LOGIN_HOSTS
         ):
             self._send_json(403, {"error": "Request must come from this local app."})
             return

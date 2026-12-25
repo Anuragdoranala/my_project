@@ -14,7 +14,7 @@ from fyers_login import (
     APP_HOST, BIND_HOST, LOCAL_ORIGIN, MAX_REQUEST_SIZE, PORT,
     FyersLogin, LocalHTTPServer, RequestHandler,
 )
-from market import Market, SessionExpired
+from fyers_market import Market, SessionExpired
 
 from .broker import Broker
 from .engine import POLL_SECONDS, Engine
@@ -25,6 +25,7 @@ FILES = {
     "/dashboard": ("dashboard.html", "text/html; charset=utf-8"),
     "/bot.js": ("bot.js", "text/javascript; charset=utf-8"),
     "/bot.css": ("bot.css", "text/css; charset=utf-8"),
+    "/icon.svg": ("icon.svg", "image/svg+xml"),
 }
 
 
@@ -39,6 +40,10 @@ class BotHandler(RequestHandler):
             state["logged_in"] = self.server.service.market is not None
             state["tune"] = self.server.tuner.state()
             self._send_json(200, state)
+        elif path == "/market":
+            # The market dashboard, which /dashboard would otherwise hide.
+            self.path = "/dashboard"
+            super().do_GET()
         elif path in FILES:
             filename, content_type = FILES[path]
             content = (FOLDER / filename).read_bytes()

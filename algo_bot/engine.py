@@ -7,10 +7,11 @@ from datetime import date, datetime
 from datetime import time as clock_time
 from pathlib import Path
 
-from market import IST, SessionExpired
+from fyers_market import IST, SessionExpired
 
 from . import strategy
-from .broker import BUY, INDEX, Broker, live_entry, live_exit
+from .broker import (BUY, INDEX, Broker, check_stop, live_entry, live_exit,
+                     stop_trigger)
 
 # Seconds between price checks: 30 requests a minute, within the FYERS limit.
 POLL_SECONDS = 2
@@ -20,6 +21,8 @@ CANDLE_RETRY = 5
 FIRST_CANDLE_RETRY = 30
 # An entry must be made this soon after its candle opens, or it is skipped.
 ENTRY_WINDOW = 20
+# Seconds between looks at a resting stop-loss order (two requests each time).
+STOP_CHECK = 15
 
 
 def now_india() -> datetime:
@@ -42,6 +45,7 @@ class Engine:
             self.settings = strategy.clean_settings({**strategy.DEFAULTS, **saved})
         self.day = None
         self.trades: list[dict] = []
+        self.checked = 0.0  # when the bot last looked at the market
         self._new_day(clock())
 
     # ---- files -------------------------------------------------------------
@@ -66,11 +70,11 @@ class Engine:
         finally:
             self.lock.acquire()
 
-    def _live(self, step, trade: dict) -> None:
+    def _live(self, step, trade: dict):
         """Run a live order step on a copy, so the dashboard never sees it half done."""
         working = dict(trade)
         try:
-            self._wait(step, self.broker, working)
+            return self._wait(step, self.broker, working)
         finally:
             trade.update(working)
 
@@ -128,6 +132,7 @@ class Engine:
                 self.error = "Log in to FYERS to start."
                 return
             now = self.clock()
+            self.checked = now.timestamp()
             if str(now.date()) != self.day:
                 self._new_day(now)
             try:
@@ -278,6 +283,7 @@ class Engine:
             "lots": self.settings["lots"],
             "quantity": self.settings["lots"] * option["lot"],
             "range": self.box,
+            "max_loss": self.settings["max_loss"],
             "option_entry": premium,
             "state": "open" if self.mode == "paper" else "sending",
             "sent": time.time(),
@@ -302,9 +308,14 @@ class Engine:
             if decision:
                 trade["reason"], trade["index_exit"] = decision
                 self._save_trades()
+        if "reason" not in trade and self._loss_limit_hit(trade):
+            trade["reason"], trade["index_exit"] = "loss limit", self.price
+            self._save_trades()
         try:
             if trade["state"] == "sending":
                 self._live(live_entry, trade)
+            if trade["mode"] == "live" and trade["state"] == "open" and "reason" not in trade:
+                self._guard(trade, now)
             if "reason" in trade and trade["state"] != "closed":
                 if trade["mode"] == "live":
                     self._live(live_exit, trade)
@@ -315,6 +326,38 @@ class Engine:
         finally:
             self._save_trades()
 
+    def _loss_limit_hit(self, trade: dict) -> bool:
+        entry, limit = trade.get("option_entry"), trade.get("max_loss")
+        if trade["state"] != "open" or None in (entry, limit, self.option_price):
+            return False
+        return (entry - self.option_price) * trade["quantity"] >= limit
+
+    def _guard(self, trade: dict, now: datetime) -> None:
+        """Keep a stop-loss order at FYERS, in case this computer stops."""
+        if "stop_sent" not in trade:
+            entry, limit = trade.get("option_entry"), trade.get("max_loss")
+            if entry is None or limit is None:
+                return
+            trigger = stop_trigger(entry, limit, trade["quantity"])
+            if trigger is None:
+                return  # the whole premium is less than the limit
+            trade.update(stop_sent=time.time(), stop_trigger=trigger)
+            self._save_trades()  # saved first, so a restart can't place two
+            try:
+                trade["stop_id"] = self._wait(
+                    self.broker.place_stop, trade["symbol"], trade["quantity"], trigger)
+            except (OSError, ValueError, SessionExpired) as error:
+                trade["warning"] = (f"FYERS did not confirm the stop-loss order: {error} "
+                                    "Check your order book.")
+                if isinstance(error, ValueError):
+                    trade["stop_sent"] = 0  # refused outright: no order to wait for
+        elif now.timestamp() - trade.get("stop_checked", 0) >= STOP_CHECK:
+            trade["stop_checked"] = now.timestamp()
+            reason = self._live(check_stop, trade)
+            if reason:
+                trade.setdefault("reason", reason)
+                trade.setdefault("index_exit", self.price)
+
     # ---- what the dashboard shows --------------------------------------------
 
     def status(self) -> str:
@@ -322,7 +365,8 @@ class Engine:
             trade = self.trades[-1]
             if trade["state"] != "closed":
                 return trade["direction"]
-            return "stopped out" if trade.get("reason") == "stop-loss" else "exited"
+            stopped = ("stop-loss", "exchange stop-loss", "loss limit")
+            return "stopped out" if trade.get("reason") in stopped else "exited"
         return "range ready" if self.box else "waiting"
 
     def _with_profit(self, trade: dict) -> dict:
@@ -347,6 +391,31 @@ class Engine:
                 sign * (index_now - trade["entry"]) - strategy.COST_POINTS, 2)
         return row
 
+    def _conditions(self, now: datetime) -> list[dict]:
+        """What the bot needs in order to act, for the dashboard to show."""
+        stamp = now.timestamp()
+        trade = self.open_trade
+        in_hours = strategy.at(now, strategy.MARKET_OPEN) <= stamp <= strategy.at(now, "15:30")
+        # Only meaningful during market hours: after 15:30 old candles are not 'current'.
+        fresh = in_hours and bool(self.candles) and stamp - self.complete < 120
+        last_entry = strategy.last_entry_time(now, self.settings)
+        entry_open = self.box is not None and not self.trades and stamp < last_entry
+        rows = [
+            {"label": "Logged in to FYERS", "ok": self.broker is not None},
+            {"label": "Market hours (9:15 to 15:30 IST)", "ok": in_hours},
+            {"label": "Candles up to date", "ok": fresh},
+            {"label": "Opening range ready", "ok": self.box is not None},
+            {"label": "Entry window open", "ok": entry_open,
+             "detail": "until " + datetime.fromtimestamp(last_entry, IST).strftime("%H:%M")},
+        ]
+        if trade:
+            rows.append({"label": "Trade open", "ok": True,
+                         "detail": f"{trade['mode']}, {trade['strike']} {trade['type']}"})
+            if trade["mode"] == "live":
+                rows.append({"label": "Stop-loss resting at FYERS",
+                             "ok": bool(trade.get("stop_id")) and not trade.get("warning")})
+        return rows
+
     def snapshot(self) -> dict:
         with self.lock:
             trades = [self._with_profit(t) for t in self.trades]
@@ -364,4 +433,8 @@ class Engine:
                 "message": self.message,
                 "notice": self.notice,
                 "error": self.error,
+                "warning": (self.open_trade or {}).get("warning", ""),
+                "checked": self.checked,
+                "atm": strategy.atm_strike(self.price) if self.price else None,
+                "conditions": self._conditions(self.clock()),
             }

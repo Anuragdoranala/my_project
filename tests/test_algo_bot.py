@@ -16,7 +16,7 @@ from algo_bot.__main__ import BotServer
 from algo_bot.broker import BUY, FILLED, PENDING, REJECTED, SELL, Broker, read_options
 from algo_bot.engine import Engine
 from fyers_login import LOCAL_ORIGIN
-from market import IST, Market
+from fyers_market import IST, Market
 
 DAY = datetime(2026, 12, 28, 9, 15, tzinfo=IST)
 OPTION = "NSE:NIFTYTEST"
@@ -45,6 +45,8 @@ class FakeBroker:
         self.fill = True
         self.fail_history = False
         self.option_data = []
+        self.stops = []
+        self.fail_stop = False
 
     def candles(self, day, symbol=None):
         if self.fail_history:
@@ -75,6 +77,20 @@ class FakeBroker:
         if self.fill:
             self.held += quantity * side
         return order["id"]
+
+    def place_stop(self, symbol, quantity, trigger):
+        if self.fail_stop:
+            raise ValueError("FYERS: stop refused")
+        order = {"id": f"S{len(self.stops) + 1}", "side": SELL, "status": PENDING,
+                 "type": 4, "qty": quantity, "stopPrice": trigger, "filledQty": 0}
+        self.stops.append((quantity, trigger))
+        self.book.append(order)
+        return order["id"]
+
+    def fill_stop(self):
+        order = next(o for o in self.book if o["id"] == "S1")
+        order.update(status=FILLED, filledQty=order["qty"], tradedPrice=order["stopPrice"])
+        self.held -= order["qty"]
 
     def cancel(self, order_id):
         for order in self.book:
@@ -225,6 +241,7 @@ class EngineTests(unittest.TestCase):
         self.engine = self.start()
         self.assertEqual(self.engine.mode, "paper")
         self.broker.index = 24990.0
+        self.later()  # cancels the resting stop-loss first
         self.later()
         self.assertEqual(self.broker.orders_placed[-1], (SELL, 65))
 
@@ -237,6 +254,101 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.trade()["state"], "closed")
         self.assertEqual(self.broker.orders_placed, [(BUY, 65)])
         self.assertEqual(self.engine.snapshot()["total"], 0)
+
+
+class SafetyTests(EngineTests.__base__):
+    setUp, start, later = EngineTests.setUp, EngineTests.start, EngineTests.later
+    trade, go_live = EngineTests.trade, EngineTests.go_live
+
+    def open_live(self):
+        self.go_live()
+        self.later(1)
+        self.assertEqual(self.broker.stops, [(65, 23.1)])  # about 5000 rupees below 100
+
+    def stop_status(self):
+        return next(o for o in self.broker.book if o["id"] == "S1")["status"]
+
+    def sells(self):
+        return [o for o in self.broker.orders_placed if o[0] == SELL]
+
+    def test_paper_mode_places_no_stop_order(self):
+        self.engine.tick()
+        self.later()
+        self.assertEqual(self.broker.stops, [])
+
+    def test_stop_is_placed_once_even_after_restart(self):
+        self.open_live()
+        self.engine = self.start()
+        self.later(30)
+        self.assertEqual(len(self.broker.stops), 1)
+
+    def test_stop_is_cancelled_before_the_bot_sells(self):
+        self.open_live()
+        self.broker.index = 25650.0  # target
+        for _ in range(4):
+            self.later(6)
+        self.assertNotEqual(self.stop_status(), PENDING)
+        self.assertEqual(self.sells(), [(SELL, 65)])
+        self.assertEqual(self.trade()["state"], "closed")
+
+    def test_filled_exchange_stop_is_not_sold_again(self):
+        self.open_live()
+        self.broker.fill_stop()
+        for _ in range(3):
+            self.later(16)
+        self.assertEqual(self.sells(), [])
+        self.assertEqual((self.trade()["state"], self.trade()["reason"], self.trade()["option_exit"]),
+                         ("closed", "exchange stop-loss", 23.1))
+        self.assertEqual(self.engine.status(), "stopped out")
+
+    def test_stop_filled_as_the_bot_exits_is_not_sold_again(self):
+        self.open_live()
+        self.broker.fill_stop()
+        self.broker.index = 24990.0
+        for _ in range(3):
+            self.later(6)
+        self.assertEqual(self.sells(), [])
+        self.assertEqual(self.trade()["option_exit"], 23.1)
+
+    def test_selling_by_hand_cancels_the_resting_stop(self):
+        self.open_live()
+        self.broker.held = 0
+        self.trade()["sent"] -= 60  # positions are trusted only after half a minute
+        for _ in range(4):
+            self.later(16)
+        self.assertNotEqual(self.stop_status(), PENDING)
+        self.assertEqual(self.sells(), [])
+        self.assertEqual(self.trade()["state"], "closed")
+
+    def test_refused_stop_warns_and_bot_still_exits(self):
+        self.broker.fail_stop = True
+        self.go_live()
+        self.later(1)
+        self.assertIn("stop-loss", self.engine.snapshot()["warning"])
+        self.broker.index = 24990.0
+        for _ in range(4):
+            self.later(6)
+        self.assertEqual(self.sells(), [(SELL, 65)])
+
+    def test_loss_limit_exits_a_paper_trade(self):
+        self.engine.tick()
+        self.broker.premium = 20.0
+        self.later()
+        self.assertEqual((self.trade()["reason"], self.trade()["state"]), ("loss limit", "closed"))
+
+    def test_loss_limit_is_checked(self):
+        with self.assertRaises(ValueError):
+            strategy.clean_settings({**strategy.DEFAULTS, "max_loss": 0})
+
+
+class RunConditionTests(EngineTests.__base__):
+    setUp, start = EngineTests.setUp, EngineTests.start
+
+    def test_candles_are_not_current_after_market_hours(self):
+        self.engine.tick()
+        rows = {c["label"]: c["ok"] for c in self.engine._conditions(DAY.replace(hour=21, minute=20))}
+        self.assertFalse(rows["Candles up to date"])
+        self.assertFalse(rows["Market hours (9:15 to 15:30 IST)"])
 
 
 class CandleTimingTests(unittest.TestCase):
@@ -486,10 +598,23 @@ class BotServerTests(unittest.TestCase):
         return response.status, response.read()
 
     def test_pages_and_state(self):
-        for path in ("/", "/dashboard", "/bot.js", "/bot.css"):
+        for path in ("/", "/dashboard", "/bot.js", "/bot.css", "/icon.svg"):
             self.assertEqual(self.request("GET", path)[0], 200, path)
         self.assertEqual(json.loads(self.request("GET", "/api/state")[1])["mode"], "paper")
         self.assertEqual(self.request("GET", "/algo_bot/engine.py")[0], 404)
+
+    def test_market_dashboard_is_served_beside_the_bot(self):
+        status, body = self.request("GET", "/market")
+        self.assertEqual(status, 200)
+        self.assertIn(b"dashboard.js", body)
+        self.assertIn(b"bot.js", self.request("GET", "/dashboard")[1])
+
+    def test_state_has_run_condition_and_strike(self):
+        state = json.loads(self.request("GET", "/api/state")[1])
+        labels = [c["label"] for c in state["conditions"]]
+        self.assertIn("Logged in to FYERS", labels)
+        self.assertFalse(state["conditions"][0]["ok"])
+        self.assertIsNone(state["atm"])
 
     def test_tuning_needs_a_login(self):
         status, body = self.request("POST", "/api/tune", {})
