@@ -3,6 +3,7 @@ import sys
 import tempfile
 import threading
 import unittest
+import unittest.mock
 from datetime import date, datetime, timedelta
 from http.client import HTTPConnection
 from pathlib import Path
@@ -211,6 +212,13 @@ class EngineTests(unittest.TestCase):
         self.engine.tick()
         with self.assertRaisesRegex(ValueError, "open trade"):
             self.engine.set_mode("live", "LIVE")
+
+    def test_paper_only_refuses_live_even_with_confirmation(self):
+        import algo_bot.engine as engine_module
+        with unittest.mock.patch.object(engine_module, "PAPER_ONLY", True):
+            with self.assertRaisesRegex(ValueError, "Paper mode only"):
+                self.engine.set_mode("live", "LIVE")
+            self.assertEqual(self.engine.mode, "paper")
 
     def go_live(self):
         self.engine.set_mode("live", "LIVE")

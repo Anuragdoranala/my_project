@@ -374,6 +374,24 @@ function draw() {
   context.clip();
   if ($("sma").checked) drawLine(visible(sma(closes, 20)), "#ffc857", step, y);
   if ($("ema").checked) drawLine(visible(ema(closes, 50)), "#6ea8ff", step, y);
+  if ($("ema921").checked) {
+    const fast = ema(closes, 9);
+    const slow = ema(closes, 21);
+    drawLine(visible(fast), "#ff9f43", step, y);
+    drawLine(visible(slow), "#4dd0e1", step, y);
+    const marks = visible(crossovers(fast, slow));
+    marks.forEach((mark, i) => {
+      if (!mark) return;
+      const x = i * step + step / 2;
+      const tip = mark > 0 ? y(candles[i][3]) + 5 : y(candles[i][2]) - 5;
+      context.fillStyle = mark > 0 ? "#22c7a9" : "#ff6b6b";
+      context.beginPath();
+      context.moveTo(x, tip);
+      context.lineTo(x - 5, tip + mark * 9);
+      context.lineTo(x + 5, tip + mark * 9);
+      context.fill();
+    });
+  }
   if ($("bb").checked) {
     const bands = bollinger(closes, 20, 2);
     drawLine(visible(bands.upper), "#8b93b8", step, y);
@@ -581,7 +599,7 @@ $("export").addEventListener("click", () => {
 });
 
 // Chart and scanner choices are remembered between visits.
-const toggles = ["sma", "ema", "rsi", "bb", "vwap", "macd"];
+const toggles = ["sma", "ema", "ema921", "rsi", "bb", "vwap", "macd"];
 
 function savedSettings() {
   try {
@@ -717,6 +735,8 @@ async function refresh() {
 }
 setTimeout(refresh, 5000);
 
+// This page is also served without the bot; the link only works beside it.
+$("bot-link").hidden = location.pathname !== "/market";
 renderIndices({});
 refreshIndices().catch(showError);
 const saved = savedSettings();

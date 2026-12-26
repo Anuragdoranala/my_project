@@ -1,10 +1,8 @@
-import errno
 import json
 import os
 import secrets
 import sys
 import traceback
-import webbrowser
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -81,10 +79,18 @@ def public_origin_from(redirect_uri: str) -> str | None:
 
 load_dotenv(PROJECT_DIR / ".env")
 REDIRECT_URI = os.getenv("FYERS_REDIRECT_URI", "").strip()
-PORT = port_from(REDIRECT_URI)
+LOGIN_PORT = port_from(REDIRECT_URI)
+try:
+    PORT = int(os.getenv("FYERS_BIND_PORT", str(LOGIN_PORT)))
+except ValueError:
+    raise SystemExit("FYERS_BIND_PORT must be a valid TCP port.") from None
+if not 1024 <= PORT <= 65535:
+    raise SystemExit("FYERS_BIND_PORT must be between 1024 and 65535.")
 LOCAL_ORIGIN = f"http://{APP_HOST}:{PORT}"
+LOGIN_ORIGIN = f"http://{APP_HOST}:{LOGIN_PORT}"
 # A tunnel that forwards to this app. Only the login steps accept its address.
 TUNNEL_ORIGIN = public_origin_from(REDIRECT_URI)
+LOGIN_URL = f"{TUNNEL_ORIGIN or LOGIN_ORIGIN}/"
 LOGIN_HOSTS = {f"{APP_HOST}:{PORT}"} | ({urlparse(TUNNEL_ORIGIN).netloc} if TUNNEL_ORIGIN else set())
 LOGIN_ORIGINS = {LOCAL_ORIGIN} | ({TUNNEL_ORIGIN} if TUNNEL_ORIGIN else set())
 
@@ -97,21 +103,32 @@ class FyersLogin:
         self.session = None
         self.state = None
         self.market = None  # set after login; kept in memory only
+        self.access_token = None
 
         if not self.client_id or not self.secret_key or not self.redirect_uri:
             raise SystemExit(
                 "Set FYERS_APP_ID, FYERS_APP_SECRET, and FYERS_REDIRECT_URI in .env."
             )
-        allowed_redirects = {f"{LOCAL_ORIGIN}/"} | ({f"{TUNNEL_ORIGIN}/"} if TUNNEL_ORIGIN else set())
+        allowed_redirects = {f"{LOGIN_ORIGIN}/"} | ({f"{TUNNEL_ORIGIN}/"} if TUNNEL_ORIGIN else set())
         if self.redirect_uri not in allowed_redirects:
             raise SystemExit(
-                f"Set FYERS_REDIRECT_URI to {LOCAL_ORIGIN}/ or to an https tunnel address "
+                f"Set FYERS_REDIRECT_URI to {LOGIN_ORIGIN}/ or to an https tunnel address "
                 "such as https://name.devtunnels.ms/, and register that exact "
                 "redirect URI in your FYERS app."
             )
         saved = load_session(self.client_id)
         if saved:
             self.market = Market.connect(self.client_id, saved)
+            self.access_token = saved
+
+    def refresh_saved_session(self) -> bool:
+        """Connect a service to a new token logged in through the main app."""
+        saved = load_session(self.client_id)
+        if not saved or saved == self.access_token:
+            return False
+        self.market = Market.connect(self.client_id, saved)
+        self.access_token = saved
+        return True
 
     def start(self) -> str:
         state = secrets.token_urlsafe(24)
@@ -160,6 +177,7 @@ class FyersLogin:
             )
             raise ValueError(f"FYERS token generation failed: {message}")
         self.market = Market.connect(self.client_id, response["access_token"])
+        self.access_token = response["access_token"]
         save_session(self.client_id, response["access_token"])
 
 
@@ -333,21 +351,10 @@ class RequestHandler(BaseHTTPRequestHandler):
 
 
 def main() -> None:
-    service = FyersLogin()
-    app_url = f"{LOCAL_ORIGIN}/"
-    try:
-        server = LocalHTTPServer((BIND_HOST, PORT), service)
-    except OSError as error:
-        if error.errno not in (errno.EADDRINUSE, 10048):  # 10048 is Windows
-            raise
-        raise SystemExit(
-            f"Port {PORT} is already in use, probably by another copy of this app. "
-            f"Use it at {app_url} or stop it first, then run this again."
-        )
-    print(f"Local FYERS login app running at {app_url}")
-    print("Keep this terminal open. Press Ctrl+C to stop the server.")
-    webbrowser.open(app_url)
-    server.serve_forever()
+    """Start the unified login, market and strategy dashboard."""
+    from algo_bot.__main__ import main as run_dashboard
+
+    run_dashboard()
 
 
 if __name__ == "__main__":

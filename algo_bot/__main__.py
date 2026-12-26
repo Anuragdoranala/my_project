@@ -11,10 +11,11 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from fyers_login import (
-    APP_HOST, BIND_HOST, LOCAL_ORIGIN, MAX_REQUEST_SIZE, PORT,
+    APP_HOST, BIND_HOST, LOCAL_ORIGIN, LOGIN_PORT, LOGIN_URL, MAX_REQUEST_SIZE, PORT,
     FyersLogin, LocalHTTPServer, RequestHandler,
 )
 from fyers_market import Market, SessionExpired
+from backtest.app import server as strategy_control
 
 from .broker import Broker
 from .engine import POLL_SECONDS, Engine
@@ -32,14 +33,54 @@ FILES = {
 class BotHandler(RequestHandler):
     def do_GET(self) -> None:
         path = urlparse(self.path).path
-        if path == "/api/state":
+        if path == "/" and PORT != LOGIN_PORT:
+            self.send_response(302)
+            self.send_header("Location", LOGIN_URL)
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+        elif path == "/api/state":
             if self.headers.get("Host") != f"{APP_HOST}:{PORT}":
                 self._send_json(403, {"error": "Request must come from this local app."})
                 return
             state = self.server.engine.snapshot()
             state["logged_in"] = self.server.service.market is not None
             state["tune"] = self.server.tuner.state()
+            state["ema"] = strategy_control.strategy_status("ema_backtest")
             self._send_json(200, state)
+        elif path == "/api/ema/results":
+            if self.headers.get("Host") != f"{APP_HOST}:{PORT}":
+                self._send_json(403, {"error": "Request must come from this local app."})
+                return
+            target = strategy_control.REPORT_DIR / "results.json"
+            if not target.exists():
+                self._send_json(404, {"error": "No completed EMA results yet."})
+                return
+            content = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(content)
+        elif path.startswith("/ema/reports/"):
+            if self.headers.get("Host") != f"{APP_HOST}:{PORT}":
+                self._send_json(403, {"error": "Request must come from this local app."})
+                return
+            name = path.removeprefix("/ema/reports/")
+            content_type = strategy_control.SERVED.get(name)
+            target = strategy_control.REPORT_DIR / name
+            if not content_type or not target.is_file():
+                self._send_json(404, {"error": "Report not found."})
+                return
+            content = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(content)))
+            self.send_header("Cache-Control", "no-store")
+            if name.endswith(".csv"):
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+            self.end_headers()
+            self.wfile.write(content)
         elif path == "/market":
             # The market dashboard, which /dashboard would otherwise hide.
             self.path = "/dashboard"
@@ -57,7 +98,8 @@ class BotHandler(RequestHandler):
             super().do_GET()  # the login page and its files
 
     def do_POST(self) -> None:
-        if self.path not in ("/api/settings", "/api/mode", "/api/exit", "/api/tune"):
+        if self.path not in ("/api/settings", "/api/mode", "/api/exit", "/api/tune",
+                             "/api/ema/start", "/api/ema/stop", "/api/ema/reset"):
             super().do_POST()  # login
             return
         if (self.headers.get("Origin") != LOCAL_ORIGIN
@@ -73,7 +115,24 @@ class BotHandler(RequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("Invalid request data.")
             engine = self.server.engine
-            if self.path == "/api/settings":
+            if self.path == "/api/ema/start":
+                if self.server.service.market is None:
+                    raise ValueError("Log in to FYERS on port 5000 before starting the EMA backtest.")
+                code, result = strategy_control.start("ema_backtest")
+                if code != 200:
+                    self._send_json(code, result)
+                    return
+                self._send_json(code, result)
+                return
+            elif self.path == "/api/ema/stop":
+                code, result = strategy_control.stop("ema_backtest")
+                self._send_json(code, result)
+                return
+            elif self.path == "/api/ema/reset":
+                code, result = strategy_control.reset("ema_backtest")
+                self._send_json(code, result)
+                return
+            elif self.path == "/api/settings":
                 engine.change_settings(body)
             elif self.path == "/api/mode":
                 if body.get("mode") == "live" and self.server.service.market is None:
@@ -106,6 +165,7 @@ def run_engine(service, engine: Engine) -> None:
     while True:
         started = time.monotonic()
         try:
+            service.refresh_saved_session()
             market = service.market
             if market is None:
                 engine.broker = None
@@ -127,6 +187,7 @@ def main() -> None:
     token = os.getenv("FYERS_ACCESS_TOKEN", "").strip()
     if token:
         service.market = Market.connect(service.client_id, token)
+        service.access_token = token
     engine = Engine(FOLDER / "data")
     try:
         server = BotServer((BIND_HOST, PORT), service, engine)
@@ -135,10 +196,20 @@ def main() -> None:
             raise
         raise SystemExit(f"Port {PORT} is in use. Stop the other app first.")
     threading.Thread(target=run_engine, args=(service, engine), daemon=True).start()
-    address = f"{LOCAL_ORIGIN}/dashboard" if token else f"{LOCAL_ORIGIN}/"
-    print(f"algo_bot running at {address} in PAPER mode. Keep this terminal open.")
-    webbrowser.open(address)
-    server.serve_forever()
+    address = f"{LOCAL_ORIGIN}/dashboard" if service.market else LOGIN_URL
+    print(f"FYERS dashboard running at {LOCAL_ORIGIN}/dashboard in PAPER mode.")
+    print(f"Market page: {LOCAL_ORIGIN}/market. EMA 9/21 controls are on the dashboard.")
+    # The backtest app starts this bot itself and shows its output there, so it sets
+    # ALGO_BOT_NO_BROWSER=1 to stop a browser tab opening every time.
+    if os.getenv("ALGO_BOT_NO_BROWSER", "").strip() != "1":
+        webbrowser.open(address)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        strategy_control.stop_all()
+        server.server_close()
 
 
 if __name__ == "__main__":

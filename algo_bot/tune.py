@@ -7,7 +7,7 @@ from itertools import product
 
 from fyers_market import IST, Market
 
-from . import strategy
+from . import ema, strategy
 from .broker import INDEX
 
 HISTORY_DAYS = 365
@@ -97,7 +97,7 @@ def tune(candles: list, current: dict, settings_list=None, progress=None) -> dic
     else:
         verdict = ("No recommendation: nothing held up on recent data better than "
                    "your settings. Keep them.")
-    return {"days": len(days), "tested": len(settings_list), "current": now,
+    return {"kind": "orb", "days": len(days), "tested": len(settings_list), "current": now,
             "best": best, "verdict": verdict,
             "recommended": winner["settings"] if good else None}
 
@@ -129,9 +129,14 @@ class Tuner:
     def _run(self, market: Market, current: dict) -> None:
         try:
             yesterday = datetime.now(IST).date() - timedelta(days=1)
+            is_ema = current["strategy"] == "ema"
             found = market._download(
-                INDEX, "1", yesterday - timedelta(days=HISTORY_DAYS), yesterday)
-            result = tune(list(found.values()), current, progress=self._progress)
+                INDEX, "5" if is_ema else "1", yesterday - timedelta(days=HISTORY_DAYS), yesterday)
+            candles = list(found.values())
+            if is_ema:  # its rules are fixed: they are checked, not tuned
+                result = ema.past_check(candles, current)
+            else:
+                result = tune(candles, current, progress=self._progress)
             with self.lock:
                 self.status, self.message, self.result = "done", "", result
         except Exception as error:  # shown on the dashboard, never kills the bot

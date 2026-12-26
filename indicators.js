@@ -75,6 +75,18 @@ function vwap(candles) {
 }
 
 // Lets the tests load this file with Node; browsers skip it.
+// 1 where `fast` crossed above `slow`, -1 where it crossed below, 0 elsewhere.
+function crossovers(fast, slow) {
+  let side = 0;
+  return fast.map((value, i) => {
+    if (value === null || slow[i] === null) return 0;
+    const now = Math.sign(value - slow[i]);
+    const crossed = now && side && now !== side ? now : 0;
+    side = now || side;
+    return crossed;
+  });
+}
+
 if (typeof module !== "undefined") {
-  module.exports = { sma, ema, rsi, bollinger, macd, vwap };
+  module.exports = { sma, ema, rsi, bollinger, macd, vwap, crossovers };
 }

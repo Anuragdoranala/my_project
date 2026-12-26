@@ -1,24 +1,30 @@
 """Runs the rules once a second and remembers the day's trade on disk."""
 
 import json
+import os
 import threading
 import time
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from datetime import time as clock_time
 from pathlib import Path
 
 from fyers_market import IST, SessionExpired
 
-from . import strategy
+from . import ema, strategy
 from .broker import (BUY, INDEX, Broker, check_stop, live_entry, live_exit,
                      stop_trigger)
 
+# Set ALGO_BOT_PAPER_ONLY=1 (the backtest app does this) to refuse live mode outright.
+PAPER_ONLY = os.getenv("ALGO_BOT_PAPER_ONLY", "").strip() == "1"
 # Seconds between price checks: 30 requests a minute, within the FYERS limit.
 POLL_SECONDS = 2
 # Seconds before asking again for a candle that has not arrived yet, and for the
 # first candle of a day (on a holiday there is none).
 CANDLE_RETRY = 5
 FIRST_CANDLE_RETRY = 30
+HISTORY_RETRY = 60
+# 5-minute candles shown on the EMA chart: two trading days.
+EMA_CHART = 150
 # An entry must be made this soon after its candle opens, or it is skipped.
 ENTRY_WINDOW = 20
 # Seconds between looks at a resting stop-loss order (two requests each time).
@@ -87,6 +93,12 @@ class Engine:
         self.box = None
         self.price = None
         self.option_price = None
+        self.history: list = []  # earlier days' 5-minute candles, for the averages
+        self.history_tried = 0.0
+        self.history_error = ""
+        self.rows: list[dict] = []  # 5-minute candles with their averages
+        self.signals = {"signals": [], "pending": None}
+        self.skipped = 0  # the EMA signal already turned down
         self.message = ""
         self.error = ""
         self.notice = ""
@@ -101,14 +113,20 @@ class Engine:
 
     def change_settings(self, values: dict) -> None:
         with self.lock:
-            self.settings = strategy.clean_settings(values)
+            new = strategy.clean_settings({**self.settings, **values})
+            if self.open_trade and new["strategy"] != self.settings["strategy"]:
+                raise ValueError("Wait until the open trade is closed to change strategy.")
+            self.settings = new
             self.box = None
+            self.message = ""
             self._save("settings.json", self.settings)
 
     def set_mode(self, mode: str, confirm: str = "") -> None:
         with self.lock:
             if mode not in ("paper", "live"):
                 raise ValueError("Unknown mode.")
+            if mode == "live" and PAPER_ONLY:
+                raise ValueError("Live trading is turned off in the app. Paper mode only.")
             if mode == "live" and confirm != "LIVE":
                 raise ValueError("Live trading needs your confirmation.")
             if self.open_trade:
@@ -174,6 +192,9 @@ class Engine:
 
     def _settle_paper(self, trade: dict, day: date) -> None:
         """Work out from that day's candles when and where the trade ended."""
+        if trade.get("strategy") == "ema":
+            self._settle_ema(trade, day)
+            return
         candles = self._wait(self.broker.candles, day)
         if not candles:
             raise ValueError(f"no index candles for {day}")
@@ -205,8 +226,49 @@ class Engine:
         if price is None:
             trade["note"] = "No option price for that day."
 
+    def _settle_ema(self, trade: dict, day: date) -> None:
+        close_at = strategy.at(datetime.combine(day, clock_time(12), IST),
+                               trade["rules"]["exit_time"])
+        try:
+            option = self._wait(self.broker.candles, day, trade["symbol"])
+        except ValueError:  # FYERS no longer has this contract
+            option = []
+        moment, price, reason = ema.walk(trade, option, close_at)
+        trade.setdefault("reason", reason)
+        trade.update(state="closed", option_exit=price, exit_time=int(moment))
+        trade["note"] = ("No option price for that day." if price is None else
+                         "Worked out later from 1-minute candles; crossovers were not checked.")
+
+    def _uses_ema(self) -> bool:
+        trade = self.open_trade
+        return (trade.get("strategy", "orb") if trade else self.settings["strategy"]) == "ema"
+
+    def _read_ema(self, now: datetime) -> None:
+        """Bring the averages and today's crossovers up to date."""
+        stamp = now.timestamp()
+        if not self.history and stamp - self.history_tried >= HISTORY_RETRY:
+            self.history_tried = stamp
+            today = now.date()
+            try:
+                found = ema.in_session(self._wait(
+                    self.broker.history, today - timedelta(days=ema.WARM_UP_DAYS),
+                    today - timedelta(days=1)))
+                if len(found) < ema.MIN_WARM_UP:
+                    raise ValueError("Not enough past candles for the averages yet.")
+                self.history = found
+            except (OSError, ValueError) as error:
+                self.history_error = f"EMA history: {error}"
+        if not self.history:
+            self.problem = self.history_error  # shown until it has loaded
+            self.rows, self.signals = [], {"signals": [], "pending": None}
+            return
+        self.rows = ema.read(self.history + ema.five_minutes(self._final(now), stamp))
+        self.signals = ema.follow(self.rows, now, self.settings, self.trades)
+
     def _step(self, now: datetime) -> None:
         stamp = now.timestamp()
+        if self._uses_ema() and not self.history:
+            self._read_ema(now)  # also outside market hours, so the chart has something to show
         market_open = strategy.at(now, strategy.MARKET_OPEN)
         trade = self.open_trade
         if stamp < market_open or (stamp > strategy.at(now, "15:30") and not trade):
@@ -236,10 +298,24 @@ class Engine:
         self.option_price = prices.get(trade["symbol"]) if trade else None
 
         self.box = strategy.opening_range(self._final(now), now, self.settings)
+        if self._uses_ema():
+            self._read_ema(now)
         if trade:
             self._manage(trade, now)
-        elif not self.trades and self.box:
+        elif self._uses_ema():
+            self._look_for_cross(now)
+        elif self.box and not self._taken("orb"):
             self._look_for_entry(now)
+
+    def _taken(self, name: str) -> list[dict]:
+        """Today's trades of one strategy."""
+        return [t for t in self.trades if t.get("strategy", "orb") == name]
+
+    def _loss_room(self) -> float:
+        """Rupees that can still be lost today."""
+        done = sum(self._with_profit(t)["profit"] or 0
+                   for t in self.trades if t["state"] == "closed")
+        return max(0.0, self.settings["max_loss"] + min(0.0, done))
 
     def _final(self, now: datetime) -> list:
         """Candles without any that ended after the last download: they are half made."""
@@ -264,15 +340,68 @@ class Engine:
             self.message = f"Today's {signal['direction']} entry at {when} was missed; no trade."
             return
 
+        if self._loss_room() <= 0:
+            self.message = "The daily loss limit is used up; no more trades today."
+            return
+        self._enter({**signal, "strategy": "orb", "range": self.box}, signal["entry"], now)
+
+    def _look_for_cross(self, now: datetime) -> None:
+        """Buy when an EMA 9/21 crossover has just been confirmed."""
+        settings, stamp = self.settings, now.timestamp()
+        if not self.rows:
+            return
+        if stamp > strategy.at(now, settings["ema_end"]) + ENTRY_WINDOW:
+            self.message = "No more entries today: the entry time is over."
+            return
+        # Fetched ahead of time, so an entry is not delayed by the download.
+        self._wait(self.broker.load_options, now.date())
+        if settings is not self.settings:
+            return
+        if len(self._taken("ema")) >= settings["ema_max_trades"]:
+            self.message = "All of today's EMA trades are used."
+            return
+        if self._loss_room() <= 0:
+            self.message = "The daily loss limit is used up; no more trades today."
+            return
+        found = self.signals["signals"]
+        if not found or found[-1]["time"] == self.skipped:
+            return
+        signal = found[-1]
+        if any(t["time"] == signal["time"] for t in self._taken("ema")):
+            return
+        if stamp - signal["time"] > ENTRY_WINDOW:
+            when = datetime.fromtimestamp(signal["time"], IST).strftime("%H:%M")
+            self.message = (f"The {signal['direction']} signal at {when} was missed. "
+                            "Waiting for the next crossover.")
+            return
+        self._enter({
+            "direction": signal["direction"], "time": signal["time"], "strategy": "ema",
+            "entry": self.price if self.price is not None else signal["close"],
+            "stop": None, "target": None, "range": None, "rules": ema.rules(settings),
+        }, signal["close"], now)
+
+    def _enter(self, signal: dict, spot: float, now: datetime) -> None:
+        """Buy the at-the-money option for a signal of either strategy."""
+        settings = self.settings
         kind = "CE" if signal["direction"] == "buy" else "PE"
         option = self._wait(
-            self.broker.option, now.date(), strategy.atm_strike(signal["entry"]), kind,
+            self.broker.option, now.date(), strategy.atm_strike(spot), kind,
             settings["expiry"])
         premium = self._wait(self.broker.prices, [option["symbol"]]).get(option["symbol"])
         if settings is not self.settings:
             return  # settings were saved meanwhile; decide again on the next tick
         if premium is None:
             raise ValueError(f"No price yet for {option['symbol']}.")
+        lots, room = settings["lots"], self._loss_room()
+        if signal["strategy"] == "ema":
+            stop = signal["rules"]["stop"]
+            lots = ema.lots_for(premium, option["lot"], lots, room, stop)
+            if lots < 1:
+                self.skipped = signal["time"]
+                risk = premium * stop / 100 * option["lot"]
+                self.message = (f"Signal skipped: one lot at ₹{premium:,.2f} risks ₹{risk:,.0f}, "
+                                f"more than the ₹{room:,.0f} left of the daily loss limit.")
+                return
         trade = {
             **signal,
             "mode": self.mode,
@@ -280,10 +409,11 @@ class Engine:
             "strike": option["strike"],
             "type": kind,
             "expiry": str(option["expiry"]),
-            "lots": self.settings["lots"],
-            "quantity": self.settings["lots"] * option["lot"],
-            "range": self.box,
-            "max_loss": self.settings["max_loss"],
+            "lots": lots,
+            "quantity": lots * option["lot"],
+            "max_loss": room,
+            "earlier_orders": [t[key] for t in self.trades
+                               for key in ("order_id", "stop_id") if t.get(key)],
             "option_entry": premium,
             "state": "open" if self.mode == "paper" else "sending",
             "sent": time.time(),
@@ -303,8 +433,11 @@ class Engine:
 
     def _manage(self, trade: dict, now: datetime) -> None:
         if "reason" not in trade:
-            decision = strategy.index_exit(
-                trade, self.candles, self.price, now, self.settings)
+            if trade.get("strategy") == "ema":
+                decision = self._ema_exit(trade, now)
+            else:
+                decision = strategy.index_exit(
+                    trade, self.candles, self.price, now, self.settings)
             if decision:
                 trade["reason"], trade["index_exit"] = decision
                 self._save_trades()
@@ -326,6 +459,24 @@ class Engine:
         finally:
             self._save_trades()
 
+    def _ema_exit(self, trade: dict, now: datetime) -> tuple[str, float | None] | None:
+        rule, entry, price = trade["rules"], trade.get("option_entry"), self.option_price
+        if trade["state"] == "open" and entry is not None:
+            peak = max(trade.get("peak", entry), entry)
+            level, reason = ema.premium_stop(entry, peak, rule)
+            if price is not None and price <= level:
+                return reason, self.price
+            trade["peak"] = peak = max(peak, price or 0)
+            trade["premium_stop"], trade["stop_kind"] = ema.premium_stop(entry, peak, rule)
+            crossed = ema.opposite_cross(self.rows, trade)
+            # Once the stop is trailing it decides alone.
+            if crossed and not ema.trailing(entry, peak, rule):
+                trade["exit_signal"] = crossed
+                return "opposite crossover", self.price
+        if now.timestamp() >= strategy.at(now, rule["exit_time"]):
+            return "exit time", self.price
+        return None
+
     def _loss_limit_hit(self, trade: dict) -> bool:
         entry, limit = trade.get("option_entry"), trade.get("max_loss")
         if trade["state"] != "open" or None in (entry, limit, self.option_price):
@@ -338,6 +489,8 @@ class Engine:
             entry, limit = trade.get("option_entry"), trade.get("max_loss")
             if entry is None or limit is None:
                 return
+            if trade.get("strategy") == "ema":
+                limit = min(limit, entry * trade["quantity"] * trade["rules"]["stop"] / 100)
             trigger = stop_trigger(entry, limit, trade["quantity"])
             if trigger is None:
                 return  # the whole premium is less than the limit
@@ -367,6 +520,9 @@ class Engine:
                 return trade["direction"]
             stopped = ("stop-loss", "exchange stop-loss", "loss limit")
             return "stopped out" if trade.get("reason") in stopped else "exited"
+        if self.settings["strategy"] == "ema":
+            pending = self.signals["pending"]
+            return f"{pending} pending" if pending else "watching" if self.rows else "waiting"
         return "range ready" if self.box else "waiting"
 
     def _with_profit(self, trade: dict) -> dict:
@@ -395,11 +551,15 @@ class Engine:
         """What the bot needs in order to act, for the dashboard to show."""
         stamp = now.timestamp()
         trade = self.open_trade
-        in_hours = strategy.at(now, strategy.MARKET_OPEN) <= stamp <= strategy.at(now, "15:30")
+        in_hours = (strategy.at(now, strategy.MARKET_OPEN) <= stamp <= strategy.at(now, "15:30")
+                    # Shut at weekends, except for the rare special session.
+                    and (now.weekday() < 5 or bool(self.candles)))
         # Only meaningful during market hours: after 15:30 old candles are not 'current'.
         fresh = in_hours and bool(self.candles) and stamp - self.complete < 120
+        if self._uses_ema():
+            return self._ema_conditions(now, in_hours, fresh)
         last_entry = strategy.last_entry_time(now, self.settings)
-        entry_open = self.box is not None and not self.trades and stamp < last_entry
+        entry_open = self.box is not None and not self._taken("orb") and stamp < last_entry
         rows = [
             {"label": "Logged in to FYERS", "ok": self.broker is not None},
             {"label": "Market hours (9:15 to 15:30 IST)", "ok": in_hours},
@@ -408,6 +568,27 @@ class Engine:
             {"label": "Entry window open", "ok": entry_open,
              "detail": "until " + datetime.fromtimestamp(last_entry, IST).strftime("%H:%M")},
         ]
+        return rows + self._trade_conditions()
+
+    def _ema_conditions(self, now: datetime, in_hours: bool, fresh: bool) -> list[dict]:
+        settings, stamp = self.settings, now.timestamp()
+        used, most, room = len(self._taken("ema")), settings["ema_max_trades"], self._loss_room()
+        in_window = (in_hours and strategy.at(now, settings["ema_start"]) <= stamp
+                     <= strategy.at(now, settings["ema_end"]) + ENTRY_WINDOW)
+        return [
+            {"label": "Logged in to FYERS", "ok": self.broker is not None},
+            {"label": "Market hours (9:15 to 15:30 IST)", "ok": in_hours},
+            {"label": "Candles up to date", "ok": fresh},
+            {"label": "EMA history loaded", "ok": bool(self.history),
+             "detail": f"{len(self.history)} candles" if self.history else ""},
+            {"label": "Entry window open", "ok": in_window,
+             "detail": f"{settings['ema_start']} to {settings['ema_end']}"},
+            {"label": "Trades left today", "ok": used < most, "detail": f"{used} of {most} used"},
+            {"label": "Daily loss room", "ok": room > 0, "detail": f"₹{room:,.0f} left"},
+        ] + self._trade_conditions()
+
+    def _trade_conditions(self) -> list[dict]:
+        rows, trade = [], self.open_trade
         if trade:
             rows.append({"label": "Trade open", "ok": True,
                          "detail": f"{trade['mode']}, {trade['strike']} {trade['type']}"})
@@ -416,15 +597,38 @@ class Engine:
                              "ok": bool(trade.get("stop_id")) and not trade.get("warning")})
         return rows
 
+    def _ema_view(self, now: datetime) -> dict:
+        """The averages and signals for the dashboard's EMA panel and chart."""
+        rows = self.rows
+        chart = [[*r["candle"], round(r["fast"], 2), round(r["slow"], 2), round(r["trend"], 2),
+                  r["cross"]] for r in rows[-EMA_CHART:]]
+        last = rows[-1] if rows else None
+        crossed = next((r for r in reversed(rows) if r["cross"]), None)
+        return {
+            "chart": chart,
+            "last": last and {"time": last["time"] + ema.STEP, "close": last["close"],
+                              "fast": round(last["fast"], 2), "slow": round(last["slow"], 2),
+                              "trend": round(last["trend"], 2)},
+            "crossed": crossed and {"direction": crossed["cross"],
+                                    "time": crossed["time"] + ema.STEP},
+            "pending": self.signals["pending"],
+            "signals": self.signals["signals"],
+            "used": len(self._taken("ema")),
+            "room": round(self._loss_room(), 2),
+        }
+
     def snapshot(self) -> dict:
         with self.lock:
             trades = [self._with_profit(t) for t in self.trades]
+            orb = self._taken("orb")
             return {
+                "strategy": self.settings["strategy"],
+                "cross": self._ema_view(self.clock()) if self._uses_ema() else None,
                 "day": self.day,
                 "status": self.status(),
                 "mode": self.mode,
                 "settings": self.settings,
-                "range": trades[-1]["range"] if trades else self.box,
+                "range": orb[-1]["range"] if orb else self.box,
                 "price": self.price,
                 "option_price": self.option_price,
                 "candles": [c[:5] for c in self.candles],

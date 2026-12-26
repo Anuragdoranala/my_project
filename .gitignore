@@ -8,3 +8,5 @@ __pycache__/
 *.log
 algo_bot/data/
 fyers_session.json
+backtest/data/
+backtest/reports/

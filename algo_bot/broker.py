@@ -49,6 +49,14 @@ class Broker:
         })
         return sorted(response.get("candles", []))
 
+    def history(self, first: date, last: date) -> list:
+        """5-minute index candles, for the averages to start from."""
+        response = self.market._call("history", {
+            "symbol": INDEX, "resolution": "5", "date_format": "1",
+            "range_from": str(first), "range_to": str(last), "cont_flag": "1",
+        })
+        return sorted(response.get("candles", []))
+
     def prices(self, symbols: list[str]) -> dict[str, float]:
         return {name: quote["price"] for name, quote in self.market.quotes(symbols).items()}
 
@@ -114,7 +122,9 @@ class Broker:
 
 def live_entry(broker: Broker, trade: dict) -> None:
     """Find out what happened to the buy order and update the trade."""
-    matches = broker.orders(trade["symbol"], BUY)
+    # Orders of earlier trades today are never mistaken for this one.
+    matches = [o for o in broker.orders(trade["symbol"], BUY)
+               if str(o.get("id")) not in trade.get("earlier_orders", [])]
     if trade.get("order_id"):
         matches = [o for o in matches if str(o.get("id")) == trade["order_id"]]
     if not matches:
@@ -152,6 +162,8 @@ def find_stop(sells: list[dict], trade: dict) -> dict | None:
     if "stop_sent" not in trade:
         return None
     for order in sells:
+        if str(order.get("id")) in trade.get("earlier_orders", []):
+            continue
         if trade.get("stop_id"):
             if str(order.get("id")) == trade["stop_id"]:
                 return order

@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strategy Control: EMA Backtest and Opening Range Bot</title>
+<style>
+  :root { --bg:#0f1420; --panel:#171e2e; --line:#26304a; --text:#e6ebf5; --muted:#8a96b0;
+          --green:#2fbf71; --red:#ef5350; --blue:#4c8bf5; --amber:#f0b429; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--text); }
+  header { padding:14px 22px; border-bottom:1px solid var(--line); }
+  header h1 { font-size:18px; margin:0; font-weight:600; }
+  header .sub { color:var(--muted); font-size:13px; margin-top:2px; }
+  .layout { display:grid; grid-template-columns: 1fr 360px; min-height: calc(100vh - 62px); }
+  .output { padding:18px 22px; overflow:auto; min-width:0; }
+  .side { border-left:1px solid var(--line); padding:18px; background:var(--panel); overflow:auto; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:14px; margin-bottom:14px; }
+  .card h2 { font-size:13px; text-transform:uppercase; letter-spacing:.06em; color:var(--muted); margin:0 0 10px; font-weight:600; }
+  .section-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; }
+  .section-head h3 { margin:0; font-size:15px; }
+  .pill { display:inline-block; padding:4px 10px; border-radius:999px; font-size:12px; font-weight:600; background:#222c44; color:var(--muted); }
+  .pill.running { background:rgba(76,139,245,.2); color:var(--blue); }
+  .pill.finished { background:rgba(47,191,113,.2); color:var(--green); }
+  .pill.failed { background:rgba(239,83,80,.2); color:var(--red); }
+  .pill.stopped { background:rgba(240,180,41,.2); color:var(--amber); }
+  .pill.paused { background:rgba(240,180,41,.2); color:var(--amber); }
+  pre.log { margin:0; height:260px; overflow:auto; background:#0b0f19; border:1px solid var(--line); border-radius:8px;
+            padding:10px; font:12px/1.45 Consolas, "Courier New", monospace; color:#b9c4dc; white-space:pre-wrap; }
+  .phase { font-size:13px; margin:6px 0 8px; min-height:18px; }
+  .note { font-size:12px; color:var(--muted); margin-top:8px; line-height:1.5; }
+  a.link { color:var(--blue); font-size:13px; }
+  /* switches */
+  .strat { border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; background:#131a29; }
+  .strat-top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; }
+  .strat-name { font-weight:600; font-size:14px; }
+  .strat-kind { font-size:11px; color:var(--muted); text-transform:uppercase; letter-spacing:.05em; margin-top:2px; }
+  .strat-desc { font-size:12px; color:var(--muted); margin-top:8px; line-height:1.5; }
+  .strat-foot { display:flex; justify-content:space-between; align-items:center; margin-top:10px; }
+  .switch { position:relative; width:48px; height:26px; flex:none; }
+  .switch input { opacity:0; width:0; height:0; }
+  .slider { position:absolute; inset:0; background:#2a3550; border-radius:26px; cursor:pointer; transition:.2s; }
+  .slider:before { content:""; position:absolute; height:20px; width:20px; left:3px; top:3px; background:#fff; border-radius:50%; transition:.2s; }
+  .switch input:checked + .slider { background:var(--green); }
+  .switch input:checked + .slider:before { transform:translateX(22px); }
+  .switch input:disabled + .slider { opacity:.5; cursor:not-allowed; }
+  /* results */
+  .grid-cards { display:grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap:12px; margin-bottom:16px; }
+  .stat .label { font-size:12px; color:var(--muted); }
+  .stat .value { font-size:19px; font-weight:700; margin-top:4px; white-space:nowrap; }
+  .pos { color:var(--green); } .neg { color:var(--red); }
+  .charts { display:grid; grid-template-columns: 1fr 1fr; gap:14px; margin-bottom:16px; }
+  .charts img { width:100%; border-radius:8px; border:1px solid var(--line); background:#fff; }
+  .charts .wide { grid-column: 1 / -1; }
+  .two { display:grid; grid-template-columns: 1fr 1fr; gap:14px; margin-bottom:16px; }
+  table { width:100%; border-collapse:collapse; font-size:13px; }
+  th, td { text-align:right; padding:7px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:600; font-size:12px; }
+  .scroll { max-height:420px; overflow:auto; }
+  .downloads { display:flex; gap:10px; margin:0 0 16px; flex-wrap:wrap; }
+  .downloads a { color:var(--blue); text-decoration:none; font-size:13px; border:1px solid var(--line); padding:6px 10px; border-radius:6px; }
+  button.reset { color:var(--amber); background:transparent; border:1px solid var(--line); border-radius:6px; padding:6px 9px; cursor:pointer; }
+  button.reset:disabled { opacity:.5; cursor:wait; }
+  @media (max-width: 1000px) { .layout { grid-template-columns: 1fr; } .side { border-left:0; border-top:1px solid var(--line); } .charts, .two { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Strategy control</h1>
+  <div class="sub">Switch a strategy on or off on the right. Its output appears here.</div>
+</header>
+
+<div class="layout">
+  <!-- LEFT: output -->
+  <main class="output" id="output">
+    <section class="card" id="sec-algo_bot">
+      <div class="section-head">
+        <h3 id="name-algo_bot">Opening range breakout bot</h3>
+        <span class="pill" id="pill-algo_bot">off</span>
+      </div>
+      <div class="phase" id="phase-algo_bot"></div>
+      <pre class="log" id="log-algo_bot">Off. Switch it on to see its output.</pre>
+      <div class="note">
+        Paper trading only. The bot's own dashboard, including the FYERS login, is at
+        <a class="link" href="http://localhost:5001/dashboard" target="_blank" rel="noopener">localhost:5001/dashboard</a>.
+        Log in through the main FYERS page on port 5000; the bot uses that saved session.
+      </div>
+    </section>
+
+    <section class="card" id="sec-ema_backtest">
+      <div class="section-head">
+        <h3 id="name-ema_backtest">EMA 9/21 options backtest</h3>
+        <span class="pill" id="pill-ema_backtest">off</span>
+      </div>
+      <div class="phase" id="phase-ema_backtest"></div>
+      <pre class="log" id="log-ema_backtest">Off. Switch it on to run the backtest.</pre>
+      <div id="results"></div>
+    </section>
+  </main>
+
+  <!-- RIGHT: strategy names and switches -->
+  <aside class="side">
+    <div class="card" style="background:transparent;border:0;padding:0;">
+      <h2>Strategies</h2>
+      <div id="switches"></div>
+    </div>
+    <div class="note">
+      A switch-on starts that strategy. Switching it off stops only that strategy. Each one runs in its own process.
+      The bot cannot place live orders from this app.
+    </div>
+  </aside>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const fmtRs = (x) => (x === null || x === undefined) ? "-" :
+  "Rs " + Number(x).toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const fmtPct = (x, d = 2) => (x === null || x === undefined) ? "-" : Number(x).toFixed(d) + "%";
+const signed = (x, f) => `<span class="${x >= 0 ? "pos" : "neg"}">${f(x)}</span>`;
+
+const LABEL = { idle: "off", running: "running", finished: "finished", paused: "paused", failed: "failed", stopped: "stopped" };
+let resultsShown = null;   // the "generated" stamp of the results on screen
+const logPinned = {};      // stay at the bottom of a log unless the reader scrolled up
+
+function buildSwitches(list) {
+  $("switches").innerHTML = list.map((s) => `
+    <div class="strat" id="sw-${s.id}">
+      <div class="strat-top">
+        <div>
+          <div class="strat-name">${esc(s.name)}</div>
+          <div class="strat-kind">${esc(s.kind)}</div>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="chk-${s.id}" data-key="${s.id}">
+          <span class="slider"></span>
+        </label>
+      </div>
+      <div class="strat-desc">${esc(s.description)}</div>
+      <div class="strat-foot">
+        <span class="pill" id="sp-${s.id}">off</span>
+        ${s.id === "ema_backtest" ? '<button class="reset" id="reset-ema_backtest" type="button">Reset backtest</button>' : ""}
+      </div>
+    </div>`).join("");
+  document.querySelectorAll("#switches input").forEach((el) =>
+    el.addEventListener("change", () => toggle(el.dataset.key, el.checked)));
+  $("reset-ema_backtest")?.addEventListener("click", resetBacktest);
+}
+
+async function resetBacktest() {
+  if (!window.confirm("Clear the EMA run status, log, and reports? Downloaded FYERS data will be kept.")) return;
+  const button = $("reset-ema_backtest");
+  button.disabled = true;
+  try {
+    const r = await fetch("/api/strategies/ema_backtest/reset", { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || "Could not reset the EMA backtest.");
+    resultsShown = null;
+    $("results").replaceChildren();
+    await refresh();
+  } catch (error) {
+    alert(error instanceof Error ? error.message : "Could not reset the EMA backtest.");
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function toggle(key, on) {
+  const el = $("chk-" + key);
+  el.disabled = true;
+  try {
+    const r = await fetch(`/api/strategies/${key}/${on ? "start" : "stop"}`, { method: "POST" });
+    const body = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(body.error || "Could not change this strategy.");
+  } catch (error) {
+    alert(error instanceof Error ? error.message : "Could not reach the Python strategy app.");
+    el.checked = !on;
+  } finally {
+    el.disabled = false;
+  }
+  refresh();
+}
+
+function paint(s) {
+  const on = s.state === "running";
+  const error = s.error || [...s.log].reverse()
+    .find((line) => line.startsWith("ERROR: "))?.slice(7);
+  const chk = $("chk-" + s.id);
+  if (chk && document.activeElement !== chk) chk.checked = on;
+  const label = LABEL[s.state] || s.state;
+  for (const id of ["sp-" + s.id, "pill-" + s.id]) {
+    const p = $(id);
+    if (p) { p.textContent = label; p.className = "pill" + (s.state === "idle" ? "" : " " + s.state); }
+  }
+  $("name-" + s.id).textContent = s.name;
+  $("phase-" + s.id).textContent = on ? (s.phase || "Starting...") :
+    s.state === "finished" ? "Finished." :
+    s.state === "paused" ? "Paused at FYERS's daily expired-data limit. Saved data is kept; rerun after the quota resets." :
+    s.state === "failed" ? (error || `Failed (exit code ${s.returncode}). See the log.`) :
+    s.state === "stopped" ? "Stopped." : "";
+  const log = $("log-" + s.id);
+  if (s.log.length) {
+    log.textContent = s.log.join("\n");
+    if (logPinned[s.id] !== false) log.scrollTop = log.scrollHeight;
+  } else {
+    log.textContent = on ? "Starting..." : "Off. Switch it on to see its output.";
+  }
+  if (s.id === "ema_backtest" && s.has_results) loadResults(false);
+}
+
+async function loadResults(force) {
+  const r = await fetch("/api/results");
+  if (!r.ok) return;
+  const d = await r.json();
+  if (!force && resultsShown === d.generated) return;
+  resultsShown = d.generated;
+  renderResults(d);
+}
+
+async function refresh() {
+  const r = await fetch("/api/strategies").catch(() => null);
+  if (!r || !r.ok) return;
+  const { strategies } = await r.json();
+  if (!$("switches").children.length) buildSwitches(strategies);
+  strategies.forEach(paint);
+}
+
+function renderResults(d) {
+  const m = d.metrics;
+  const cards = [
+    ["NET P&L", fmtRs(m.net), m.net >= 0 ? "pos" : "neg"],
+    ["Return on Rs 1L", fmtPct(m.return_pct), m.return_pct >= 0 ? "pos" : "neg"],
+    ["Max drawdown", `${fmtRs(m.max_dd_rs)}<div class="label">${fmtPct(m.max_dd_pct)} of Rs 1L</div>`, "neg"],
+    ["Win rate", fmtPct(m.win_rate, 1), ""],
+    ["Trades", m.trades, ""],
+    ["Profit factor", m.profit_factor === null ? "-" : Number(m.profit_factor).toFixed(2), ""],
+    ["Expectancy / trade", fmtRs(m.expectancy), m.expectancy >= 0 ? "pos" : "neg"],
+    ["Worst losing streak", `${m.worst_streak} trades`, ""],
+  ].map(([label, value, cls]) =>
+    `<div class="card stat"><div class="label">${label}</div><div class="value ${cls}">${value}</div></div>`).join("");
+
+  const exitRows = d.exit_reasons.map((r) => `<tr><td>${esc(r.reason)}</td><td>${r.count}</td>
+      <td>${signed(r.avg_net, fmtRs)}</td><td>${signed(r.total_net, fmtRs)}</td></tr>`).join("");
+  const monthRows = d.monthly.map((r) => `<tr><td>${esc(r.month)}</td><td>${r.trades}</td>
+      <td>${fmtPct(r.win_rate, 1)}</td><td>${signed(r.net_pnl, fmtRs)}</td></tr>`).join("");
+  const n = d.noise;
+  const noiseRows = [
+    ["Raw 9/21 crossovers (window)", n.raw_crossovers],
+    ["Cancelled before confirmation", n.cancelled_before_confirm],
+    ["Expired unconfirmed by 2:30 PM", n.expired_unconfirmed_2pm],
+    ["Confirmed inside entry window", n.confirmed_inside_window],
+    ["Confirmed outside entry window", n.confirmed_outside_window],
+    ["Crossover after 2:30 PM", n.crossover_after_cutoff],
+    ["Ignored while in a position", n.ignored_in_position],
+    ["Skipped: 3-per-day cap", n.skipped_daily_cap],
+    ["Skipped: sizing (lots < 1)", n.skipped_sizing],
+    ["Skipped: no option bar", n.skipped_no_option_bar],
+  ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+  const notes = d.data_notes;
+  const noteRows = [
+    ["Frozen spot bars dropped", notes.frozen_spot_bars_dropped],
+    ["Frozen option bars dropped", notes.frozen_option_bars_dropped],
+    ["Contracts without candles", notes.contracts_without_candles],
+    ["Minute bars missing while held", notes.minute_bars_missing_while_held],
+  ].map(([k, v]) => `<tr><td>${k}</td><td>${v}</td></tr>`).join("");
+
+  const cols = ["entry_time", "exit_time", "direction", "strike", "lots", "entry_premium", "exit_premium",
+                "net_pnl", "exit_reason", "peak_favourable_pct"];
+  const tradeRows = d.trades.map((t) => `<tr>${cols.map((c) => {
+      let v = t[c];
+      if (c === "net_pnl") v = signed(v, fmtRs);
+      else if (c === "entry_premium" || c === "exit_premium") v = Number(v).toFixed(2);
+      else if (c === "peak_favourable_pct") v = fmtPct(v, 1);
+      else v = esc(v);
+      return `<td>${v}</td>`; }).join("")}</tr>`).join("");
+
+  const q = `?v=${encodeURIComponent(d.generated)}`;
+  $("results").innerHTML = `
+    <div class="downloads">
+      <a href="/reports/trade_log.csv">Trade log (CSV)</a>
+      <a href="/reports/summary.txt">Summary (text)</a>
+      <a href="/reports/results.json">Results (JSON)</a>
+    </div>
+    <div class="grid-cards">${cards}</div>
+    <div class="charts">
+      <img class="wide" src="/reports/hero.png${q}" alt="Summary">
+      <img src="/reports/net_equity.png${q}" alt="Equity curve">
+      <img src="/reports/drawdown.png${q}" alt="Drawdown">
+      <img class="wide" src="/reports/monthly_pnl.png${q}" alt="Monthly P&L">
+    </div>
+    <div class="two">
+      <div class="card"><h2>Exit reasons</h2><table>
+        <tr><th>Reason</th><th>Count</th><th>Avg net</th><th>Total net</th></tr>${exitRows}</table></div>
+      <div class="card"><h2>Monthly (by exit month)</h2><table>
+        <tr><th>Month</th><th>Trades</th><th>Win rate</th><th>Net P&L</th></tr>${monthRows}</table></div>
+    </div>
+    <div class="two">
+      <div class="card"><h2>Signal noise</h2><table>${noiseRows}</table></div>
+      <div class="card"><h2>Data notes</h2><table>${noteRows}</table>
+        <div class="note">Generated ${esc(d.generated)} for ${esc(d.window)}.</div></div>
+    </div>
+    <div class="card"><h2>Trades (${d.trades.length})</h2>
+      <div class="scroll"><table>
+        <tr>${cols.map((c) => `<th>${c.replace(/_/g, " ")}</th>`).join("")}</tr>${tradeRows}
+      </table></div></div>`;
+}
+
+// Keep a log pinned to its bottom unless the reader has scrolled up.
+document.querySelectorAll("pre.log").forEach((pre) => {
+  const key = pre.id.replace("log-", "");
+  pre.addEventListener("scroll", () => {
+    logPinned[key] = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 20;
+  });
+});
+
+refresh();
+setInterval(refresh, 2000);
+</script>
+</body>
+</html>

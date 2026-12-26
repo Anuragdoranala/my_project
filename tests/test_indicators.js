@@ -1,6 +1,6 @@
 const test = require("node:test");
 const assert = require("node:assert");
-const { sma, ema, rsi, bollinger, macd, vwap } = require("../indicators.js");
+const { sma, ema, rsi, bollinger, macd, vwap, crossovers } = require("../indicators.js");
 
 const rising = Array.from({ length: 60 }, (_, i) => 100 + i);
 
@@ -37,4 +37,8 @@ test("VWAP restarts each India day", () => {
     [morning + 86400, 0, 33, 27, 30, 50],
   ]);
   assert.deepStrictEqual(values, [10, 15, 30]);
+});
+
+test("crossovers are marked once and ties do not count", () => {
+  assert.deepStrictEqual(crossovers([null, 1, 2, 3, 3, 1], [1, 2, 2, 2, 2, 2]), [0, 0, 0, 1, 0, -1]);
 });

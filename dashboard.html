@@ -12,6 +12,7 @@
   <body>
     <header>
       <strong class="brand">Market Dashboard</strong>
+      <a id="bot-link" href="/dashboard" hidden>Strategy dashboard</a>
       <span id="updated" class="muted"></span>
       <span id="message" role="status" aria-live="polite"></span>
     </header>
@@ -54,6 +55,7 @@
         <div class="indicators muted">
           <label><input id="sma" type="checkbox" checked /> <span class="sma">SMA 20</span></label>
           <label><input id="ema" type="checkbox" checked /> <span class="ema">EMA 50</span></label>
+          <label><input id="ema921" type="checkbox" /> <span class="ema9">EMA 9</span> / <span class="ema21">21</span> crossovers</label>
           <label><input id="rsi" type="checkbox" checked /> <span class="rsi">RSI 14</span></label>
           <label><input id="bb" type="checkbox" /> <span class="bb">Bollinger 20, 2</span></label>
           <label><input id="vwap" type="checkbox" /> <span class="vwap">VWAP (intraday)</span></label>
