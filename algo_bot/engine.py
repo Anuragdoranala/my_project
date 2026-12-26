@@ -14,7 +14,7 @@ from . import ema, strategy
 from .broker import (BUY, INDEX, Broker, check_stop, live_entry, live_exit,
                      stop_trigger)
 
-# Set ALGO_BOT_PAPER_ONLY=1 (the backtest app does this) to refuse live mode outright.
+# Set ALGO_BOT_PAPER_ONLY=1 in .env to refuse live mode outright.
 PAPER_ONLY = os.getenv("ALGO_BOT_PAPER_ONLY", "").strip() == "1"
 # Seconds between price checks: 30 requests a minute, within the FYERS limit.
 POLL_SECONDS = 2

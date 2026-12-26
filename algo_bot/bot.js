@@ -196,7 +196,7 @@ function renderEma(ema) {
   $("ema-log").textContent = ema.log?.length ? ema.log.join("\n") : "No EMA run yet.";
   $("ema-log").scrollTop = $("ema-log").scrollHeight;
 
-  if (!ema.has_results) {
+  if (!ema.results_mtime) {
     emaResultsStamp = null;
     $("ema-results").hidden = true;
   } else if (emaResultsStamp !== ema.results_mtime) {
@@ -205,44 +205,79 @@ function renderEma(ema) {
   }
 }
 
+const percent = (v, places = 1) => (v === null || v === undefined ? "-" : `${Number(v).toFixed(places)}%`);
+const rupees = (v) => (v === null || v === undefined ? "-" : `₹${money(v)}`);
+
+function resultTable(title, headings, rows) {
+  const box = document.createElement("div");
+  const heading = document.createElement("h3");
+  const table = document.createElement("table");
+  const top = document.createElement("tr");
+  heading.textContent = title;
+  box.className = "scroll";
+  top.append(...headings.map((name) => {
+    const th = document.createElement("th");
+    th.textContent = name;
+    return th;
+  }));
+  table.append(top, ...rows.map((cells) => {
+    const row = document.createElement("tr");
+    row.append(...cells);
+    return row;
+  }));
+  box.append(heading, table);
+  return box;
+}
+
 async function loadEmaResults() {
-  const response = await fetch("/api/ema/results");
+  const response = await fetch("/ema/reports/results.json");
   if (!response.ok) return;
   const data = await response.json();
-  const metrics = data.metrics || {};
+  const m = data.metrics || {};
   const area = $("ema-results");
-  area.replaceChildren();
-  const cards = document.createElement("div");
-  cards.className = "ema-metrics";
-  for (const [label, value] of [
-    ["Net P&L", metrics.net === null ? "-" : `₹${money(metrics.net)}`],
-    ["Return", metrics.return_pct === null ? "-" : `${Number(metrics.return_pct).toFixed(2)}%`],
-    ["Win rate", metrics.win_rate === null ? "-" : `${Number(metrics.win_rate).toFixed(1)}%`],
-    ["Trades", metrics.trades ?? "-"],
-  ]) {
-    const card = document.createElement("div");
-    card.className = "ema-metric";
-    const name = document.createElement("span");
-    name.className = "muted";
-    name.textContent = label;
-    const result = document.createElement("strong");
-    result.textContent = value;
-    card.append(name, result);
-    cards.append(card);
+  const cards = document.createElement("dl");
+  cards.className = "tiles";
+  cards.append(
+    tile("Net P&L", rupees(m.net), tone(m.net ?? null)),
+    tile("Return on ₹1 lakh", percent(m.return_pct, 2), tone(m.return_pct ?? null)),
+    tile("Largest drop", `${rupees(m.max_dd_rs)} (${percent(m.max_dd_pct)})`),
+    tile("Win rate", percent(m.win_rate)),
+    tile("Trades", m.trades ?? "-"),
+    tile("Profit factor", m.profit_factor == null ? "-" : Number(m.profit_factor).toFixed(2)),
+    tile("Average per trade", rupees(m.expectancy), tone(m.expectancy ?? null)),
+    tile("Worst losing streak", m.worst_streak == null ? "-" : `${m.worst_streak} trades`));
+
+  const charts = document.createElement("div");
+  charts.className = "ema-charts";
+  for (const [name, text] of [["net_equity", "Net profit over time"], ["drawdown", "Drawdown"],
+    ["monthly_pnl", "Net profit by month"]]) {
+    const image = document.createElement("img");
+    image.alt = text;
+    image.addEventListener("error", () => image.remove());
+    image.src = `/ema/reports/${name}.png?v=${state.ema.results_mtime}`;
+    charts.append(image);
   }
+
+  const tables = document.createElement("div");
+  tables.className = "ema-tables";
+  tables.append(
+    resultTable("Why trades ended", ["Reason", "Trades", "Average", "Total"],
+      (data.exit_reasons ?? []).map((r) => [cell(r.reason), cell(r.count),
+        cell(rupees(r.avg_net), tone(r.avg_net)), cell(rupees(r.total_net), tone(r.total_net))])),
+    resultTable("By month", ["Month", "Trades", "Win rate", "Net P&L"],
+      (data.monthly ?? []).map((r) => [cell(r.month), cell(r.trades), cell(percent(r.win_rate)),
+        cell(rupees(r.net_pnl), tone(r.net_pnl))])));
+
   const links = document.createElement("div");
   links.className = "ema-links";
-  for (const [label, href] of [
-    ["Full results (JSON)", "/api/ema/results"],
-    ["Trade log (CSV)", "/ema/reports/trade_log.csv"],
-    ["Summary", "/ema/reports/summary.txt"],
-  ]) {
+  for (const [label, name] of [["All trades (CSV)", "trade_log.csv"], ["Summary", "summary.txt"],
+    ["Everything, with signal and data notes (JSON)", "results.json"]]) {
     const link = document.createElement("a");
-    link.href = href;
+    link.href = `/ema/reports/${name}`;
     link.textContent = label;
     links.append(link);
   }
-  area.append(cards, links);
+  area.replaceChildren(cards, charts, tables, links);
   area.hidden = false;
 }
 

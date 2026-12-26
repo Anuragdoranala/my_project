@@ -92,6 +92,11 @@ The FYERS Standard plan allows 50 requests a minute. The bot checks prices every
 and holds price requests at 38 a minute, keeping room for orders. Anything else using the
 same FYERS app counts towards the same limit.
 
+**Optional settings in `.env`**
+
+- `ALGO_BOT_PAPER_ONLY=1` refuses live mode outright.
+- `ALGO_BOT_NO_BROWSER=1` stops a browser tab opening at every start.
+
 **Before going live**
 
 - FYERS accepts API orders only from a static IP registered for your app.
@@ -121,4 +126,5 @@ dashboard is what trades.
 ## Tests
 
     python -m unittest discover -s tests -t .
+    python -m unittest discover -s backtest -t backtest
     node --test tests/test_indicators.js

@@ -20,7 +20,6 @@ body.live header { background: #5a1d1d; }
 main { display: grid; grid-template-columns: minmax(0, 3fr) minmax(260px, 1fr); gap: 12px; padding: 12px; }
 section { background: #141a2e; border: 1px solid #232c47; border-radius: 10px; padding: 12px; }
 .full { grid-column: 1 / -1; }
-canvas { width: 100%; height: 460px; display: block; }
 .muted { color: #9aa6bf; }
 form, form [data-for] { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px 12px; align-items: end; }
 form [data-for], form p { grid-column: 1 / -1; margin: 0; }
@@ -48,9 +47,8 @@ button:disabled { opacity: .5; cursor: not-allowed; }
 #ema-stop { background:#a23a3a; }
 #ema-reset { background:#38446b; }
 .ema-log { max-height:220px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; background:#0b1020; border:1px solid #232c47; border-radius:6px; padding:10px; font:12px/1.5 Consolas, monospace; }
-.ema-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin:12px 0; }
-.ema-metric { background:#0b1020; border:1px solid #232c47; border-radius:6px; padding:10px; }
-.ema-metric strong { display:block; font-size:18px; margin-top:4px; }
+.ema-charts, .ema-tables { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); gap: 12px; margin: 12px 0; }
+.ema-charts img { width: 100%; border-radius: 6px; }
 .ema-links { display:flex; flex-wrap:wrap; gap:14px; }
 .ema-links a { color:#8fabff; }
 table { width: 100%; border-collapse: collapse; }

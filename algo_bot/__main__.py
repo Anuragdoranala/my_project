@@ -15,7 +15,7 @@ from fyers_login import (
     FyersLogin, LocalHTTPServer, RequestHandler,
 )
 from fyers_market import Market, SessionExpired
-from backtest.app import server as strategy_control
+from backtest import runner
 
 from .broker import Broker
 from .engine import POLL_SECONDS, Engine
@@ -45,57 +45,38 @@ class BotHandler(RequestHandler):
             state = self.server.engine.snapshot()
             state["logged_in"] = self.server.service.market is not None
             state["tune"] = self.server.tuner.state()
-            state["ema"] = strategy_control.strategy_status("ema_backtest")
+            state["ema"] = runner.status()
             self._send_json(200, state)
-        elif path == "/api/ema/results":
-            if self.headers.get("Host") != f"{APP_HOST}:{PORT}":
-                self._send_json(403, {"error": "Request must come from this local app."})
-                return
-            target = strategy_control.REPORT_DIR / "results.json"
-            if not target.exists():
-                self._send_json(404, {"error": "No completed EMA results yet."})
-                return
-            content = target.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(content)
         elif path.startswith("/ema/reports/"):
             if self.headers.get("Host") != f"{APP_HOST}:{PORT}":
                 self._send_json(403, {"error": "Request must come from this local app."})
                 return
             name = path.removeprefix("/ema/reports/")
-            content_type = strategy_control.SERVED.get(name)
-            target = strategy_control.REPORT_DIR / name
-            if not content_type or not target.is_file():
+            if name not in runner.SERVED or not (runner.REPORT_DIR / name).is_file():
                 self._send_json(404, {"error": "Report not found."})
                 return
-            content = target.read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", "no-store")
-            if name.endswith(".csv"):
-                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
-            self.end_headers()
-            self.wfile.write(content)
+            self._send_file(runner.REPORT_DIR / name, runner.SERVED[name],
+                            download=name.endswith(".csv"))
         elif path == "/market":
             # The market dashboard, which /dashboard would otherwise hide.
             self.path = "/dashboard"
             super().do_GET()
         elif path in FILES:
             filename, content_type = FILES[path]
-            content = (FOLDER / filename).read_bytes()
-            self.send_response(200)
-            self.send_header("Content-Type", content_type)
-            self.send_header("Content-Length", str(len(content)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(content)
+            self._send_file(FOLDER / filename, content_type)
         else:
             super().do_GET()  # the login page and its files
+
+    def _send_file(self, path: Path, content_type: str, download: bool = False) -> None:
+        content = path.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(content)))
+        self.send_header("Cache-Control", "no-store")
+        if download:
+            self.send_header("Content-Disposition", f'attachment; filename="{path.name}"')
+        self.end_headers()
+        self.wfile.write(content)
 
     def do_POST(self) -> None:
         if self.path not in ("/api/settings", "/api/mode", "/api/exit", "/api/tune",
@@ -115,24 +96,13 @@ class BotHandler(RequestHandler):
             if not isinstance(body, dict):
                 raise ValueError("Invalid request data.")
             engine = self.server.engine
-            if self.path == "/api/ema/start":
-                if self.server.service.market is None:
-                    raise ValueError("Log in to FYERS on port 5000 before starting the EMA backtest.")
-                code, result = strategy_control.start("ema_backtest")
-                if code != 200:
-                    self._send_json(code, result)
-                    return
-                self._send_json(code, result)
+            if self.path == "/api/ema/start" and self.server.service.market is None:
+                raise ValueError("Log in to FYERS before starting the EMA backtest.")
+            if self.path.startswith("/api/ema/"):
+                action = {"start": runner.start, "stop": runner.stop, "reset": runner.reset}
+                self._send_json(*action[self.path.removeprefix("/api/ema/")]())
                 return
-            elif self.path == "/api/ema/stop":
-                code, result = strategy_control.stop("ema_backtest")
-                self._send_json(code, result)
-                return
-            elif self.path == "/api/ema/reset":
-                code, result = strategy_control.reset("ema_backtest")
-                self._send_json(code, result)
-                return
-            elif self.path == "/api/settings":
+            if self.path == "/api/settings":
                 engine.change_settings(body)
             elif self.path == "/api/mode":
                 if body.get("mode") == "live" and self.server.service.market is None:
@@ -199,8 +169,7 @@ def main() -> None:
     address = f"{LOCAL_ORIGIN}/dashboard" if service.market else LOGIN_URL
     print(f"FYERS dashboard running at {LOCAL_ORIGIN}/dashboard in PAPER mode.")
     print(f"Market page: {LOCAL_ORIGIN}/market. EMA 9/21 controls are on the dashboard.")
-    # The backtest app starts this bot itself and shows its output there, so it sets
-    # ALGO_BOT_NO_BROWSER=1 to stop a browser tab opening every time.
+    # Set ALGO_BOT_NO_BROWSER=1 to stop a browser tab opening at every start.
     if os.getenv("ALGO_BOT_NO_BROWSER", "").strip() != "1":
         webbrowser.open(address)
     try:
@@ -208,7 +177,7 @@ def main() -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        strategy_control.stop_all()
+        runner.stop()
         server.server_close()
 
 

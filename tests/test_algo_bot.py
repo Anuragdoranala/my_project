@@ -16,6 +16,7 @@ from algo_bot import strategy, tune
 from algo_bot.__main__ import BotServer
 from algo_bot.broker import BUY, FILLED, PENDING, REJECTED, SELL, Broker, read_options
 from algo_bot.engine import Engine
+from backtest import runner
 from fyers_login import LOCAL_ORIGIN
 from fyers_market import IST, Market
 
@@ -623,6 +624,22 @@ class BotServerTests(unittest.TestCase):
         self.assertIn("Logged in to FYERS", labels)
         self.assertFalse(state["conditions"][0]["ok"])
         self.assertIsNone(state["atm"])
+
+    def test_only_listed_backtest_reports_are_served(self):
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / "results.json").write_text('{"metrics": {}}')
+            (Path(folder) / "secret.txt").write_text("no")
+            with unittest.mock.patch.object(runner, "REPORT_DIR", Path(folder)):
+                self.assertEqual(self.request("GET", "/ema/reports/results.json"),
+                                 (200, b'{"metrics": {}}'))
+                for name in ("secret.txt", "../run.log", "summary.txt"):
+                    self.assertEqual(self.request("GET", f"/ema/reports/{name}")[0], 404, name)
+
+    def test_backtest_needs_a_login_and_the_right_origin(self):
+        self.assertEqual(self.request("POST", "/api/ema/start", {})[0], 400)
+        self.assertEqual(
+            self.request("POST", "/api/ema/start", {}, origin="https://evil.example")[0], 403)
+        self.assertEqual(self.request("POST", "/api/ema/stop", {})[0], 409)
 
     def test_tuning_needs_a_login(self):
         status, body = self.request("POST", "/api/tune", {})
