@@ -1,4 +1,5 @@
 import socket
+import sys
 import tempfile
 import time
 import unittest
@@ -10,9 +11,12 @@ from unittest import mock
 import requests
 from fyers_apiv3 import fyersModel
 
-from cache import CandleCache
-from market import (
-    TIMEOUT, FyersSession, Market, SessionExpired, analyse, combine, macd_cross, rsi,
+# Lets this file also be run on its own, not only through unittest discover.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from fyers_cache import CandleCache
+from fyers_market import (
+    ORDER_LIMIT, READ_LIMIT, TIMEOUT, FyersSession, Market, SessionExpired, analyse, combine, macd_cross, rsi,
 )
 
 DAY = 86400
@@ -160,6 +164,39 @@ class ConnectionTests(unittest.TestCase):
             with self.assertRaises(requests.Timeout):
                 session.get(f"http://127.0.0.1:{server.getsockname()[1]}/")
             self.assertTrue(session.failed)
+
+
+class RateLimitTests(unittest.TestCase):
+    class Client:
+        def __init__(self, reply=None):
+            self.reply = reply or {"s": "ok"}
+
+        def quotes(self, data):
+            return self.reply
+
+        def positions(self):
+            return {"s": "ok", "netPositions": []}
+
+    def test_limits_leave_room_under_fyers_own(self):
+        self.assertLess(READ_LIMIT, ORDER_LIMIT)
+        self.assertLess(ORDER_LIMIT, 50)
+
+    def test_price_requests_wait_but_orders_still_go(self):
+        market = Market(self.Client())
+        market.recent.extend([time.monotonic() - 59.5] * READ_LIMIT)
+        start = time.monotonic()
+        market._call("positions", None)
+        self.assertLess(time.monotonic() - start, 0.4)
+        market._call("quotes", {})
+        self.assertGreaterEqual(time.monotonic() - start, 0.4)
+
+    def test_a_limit_reply_pauses_price_requests(self):
+        message = "You've reached the Standard plan limit of 50 requests/minute."
+        market = Market(self.Client({"s": "error", "code": 429, "message": message}))
+        with self.assertRaisesRegex(ValueError, "requests/minute"):
+            market._call("quotes", {})
+        self.assertGreater(market._wait_time(READ_LIMIT), 50)
+        self.assertEqual(market._wait_time(ORDER_LIMIT), 0)
 
 
 class ScanTests(unittest.TestCase):

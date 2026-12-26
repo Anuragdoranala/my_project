@@ -1,23 +1,24 @@
 """The trading rules as plain functions. Candle: [time, open, high, low, close, ...]."""
 
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
-from market import IST
+IST = timezone(timedelta(hours=5, minutes=30))
 
 MARKET_OPEN = "09:15"
 LAST_ENTRY = "15:00"  # rule 6
 COST_POINTS = 1.5     # rule 8
 STRIKE_STEP = 50
+TARGET_RATIO = 3      # rule 5: fixed, in paper and live alike
 
 DEFAULTS = {
-    "range_minutes": 15,
+    "range_minutes": 30,
     "buffer_percent": 40.0,
     "stop_type": "range",  # range (other side), middle, or points
     "stop_points": 50.0,
-    "target_ratio": 3.0,   # target = this many times the risk
     "exit_time": "15:15",
     "lots": 1,
     "expiry": "current",   # current or next week
+    "max_loss": 5000,      # rupees on the option; the day's loss limit (one trade a day)
 }
 
 
@@ -29,10 +30,10 @@ def clean_settings(values: dict) -> dict:
             "buffer_percent": float(values["buffer_percent"]),
             "stop_type": str(values["stop_type"]),
             "stop_points": float(values["stop_points"]),
-            "target_ratio": float(values["target_ratio"]),
             "exit_time": datetime.strptime(values["exit_time"], "%H:%M").strftime("%H:%M"),
             "lots": int(values["lots"]),
             "expiry": str(values["expiry"]),
+            "max_loss": int(values.get("max_loss", DEFAULTS["max_loss"])),
         }
     except (KeyError, TypeError, ValueError):
         raise ValueError("Fill in every setting with a valid value.") from None
@@ -44,14 +45,14 @@ def clean_settings(values: dict) -> dict:
         raise ValueError("Unknown stop-loss type.")
     if not 1 <= result["stop_points"] <= 1000:
         raise ValueError("Stop points must be 1 to 1000.")
-    if not 0.5 <= result["target_ratio"] <= 10:
-        raise ValueError("Target ratio must be 0.5 to 10.")
     if not "09:16" <= result["exit_time"] <= "15:25":
         raise ValueError("Exit time must be between 09:16 and 15:25.")
     if not 1 <= result["lots"] <= 50:
         raise ValueError("Lots must be 1 to 50.")
     if result["expiry"] not in ("current", "next"):
         raise ValueError("Unknown expiry choice.")
+    if not 500 <= result["max_loss"] <= 500000:
+        raise ValueError("Daily loss limit must be ₹500 to ₹5,00,000.")
     return result
 
 
@@ -89,13 +90,13 @@ def stop_price(direction: str, entry: float, box: dict, settings: dict) -> float
     return box["low"] if direction == "buy" else box["high"]
 
 
-def target_price(direction: str, entry: float, stop: float,
-                 ratio: float = 3) -> float | None:
-    """1:ratio target, or None when the stop is on the wrong side or there is no risk."""
+def target_price(direction: str, entry: float, stop: float) -> float | None:
+    """1:3 target, or None when the stop is on the wrong side or there is no risk."""
     risk = entry - stop if direction == "buy" else stop - entry
     if risk <= 0:
         return None
-    return entry + ratio * risk if direction == "buy" else entry - ratio * risk
+    reward = TARGET_RATIO * risk
+    return entry + reward if direction == "buy" else entry - reward
 
 
 def find_signal(candles: list, box: dict, now: datetime, settings: dict,
@@ -117,11 +118,11 @@ def find_signal(candles: list, box: dict, now: datetime, settings: dict,
         if entry is None:
             return None
         stop = stop_price(direction, entry, box, settings)
-        target = target_price(direction, entry, stop, settings["target_ratio"])
+        target = target_price(direction, entry, stop)
         if target is None:
             continue
         return {"direction": direction, "time": stamp + 60, "entry": entry,
-                "stop": stop, "target": target, "ratio": settings["target_ratio"]}
+                "stop": stop, "target": target}
     return None
 
 

@@ -4,6 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>algo_bot · Nifty ORB</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/bot.css">
   <script src="/bot.js" defer></script>
 </head>
@@ -12,16 +13,26 @@
     <h1>Nifty ORB bot</h1>
     <span id="status" class="pill">waiting</span>
     <span id="price"></span>
-    <label class="switch">
-      <input type="checkbox" id="live" role="switch">
-      <span id="mode">PAPER</span>
-    </label>
+    <a href="/market" target="_blank" rel="noopener">Market dashboard</a>
+    <a id="login" href="/" hidden>Log in to FYERS</a>
+    <span id="mode">PAPER</span>
+    <button type="button" id="fullscreen">Full screen</button>
+    <button type="button" id="live">Go LIVE</button>
   </header>
   <p id="alert" role="alert"></p>
   <main>
     <section class="wide">
       <canvas id="chart" aria-label="Nifty 1 minute chart with range, lines, entry, stop and target"></canvas>
       <p id="levels" class="muted"></p>
+    </section>
+    <section>
+      <h2>Run condition</h2>
+      <ul id="conditions" class="checks"></ul>
+      <p id="checked" class="muted"></p>
+    </section>
+    <section>
+      <h2>Strike</h2>
+      <p id="strike" class="muted"></p>
     </section>
     <section>
       <h2>Option</h2>
@@ -39,7 +50,7 @@
           </select>
         </label>
         <label>Stop points (fixed points only) <input name="stop_points" type="number" min="1" max="1000" step="any" required></label>
-        <label>Target (times the risk) <input name="target_ratio" type="number" min="0.5" max="10" step="0.1" required></label>
+        <p class="muted">Target: fixed at 1:3 (3 times the index risk).</p>
         <label>Exit time (IST) <input name="exit_time" type="time" min="09:16" max="15:25" required></label>
         <label>Lots <input name="lots" type="number" min="1" max="50" required></label>
         <label>Expiry
@@ -48,6 +59,8 @@
             <option value="next">Next week</option>
           </select>
         </label>
+        <label>Daily loss limit (₹) <input name="max_loss" type="number" min="500" max="500000" step="1" required></label>
+        <p class="muted">The bot exits when the option loses this much. In live mode it also leaves a stop-loss order at FYERS. A fast market or a price gap can lose more.</p>
         <button type="submit">Save settings</button>
         <span id="saved" role="status"></span>
       </form>
@@ -59,7 +72,7 @@
       <p id="tune-note" role="status"></p>
       <div class="scroll">
         <table id="tune-table" hidden>
-          <thead><tr><th></th><th>Range (min)</th><th>Buffer %</th><th>Stop</th><th>Target</th><th>Exit</th><th>Older data: trades</th><th>Points</th><th>Recent data: trades</th><th>Points</th></tr></thead>
+          <thead><tr><th></th><th>Range (min)</th><th>Buffer %</th><th>Stop</th><th>Exit</th><th>Older data: trades</th><th>Points</th><th>Recent data: trades</th><th>Points</th></tr></thead>
           <tbody id="tune-rows"></tbody>
         </table>
       </div>

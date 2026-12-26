@@ -46,10 +46,26 @@ function render() {
   $("status").className = `pill ${state.status.split(" ")[0]}`;
   $("price").textContent = state.price === null ? "" : `NIFTY ${money(state.price)}`;
   const live = state.mode === "live" || (trade?.state !== "closed" && trade?.mode === "live");
-  $("live").checked = live;
+  $("live").textContent = live ? "Back to PAPER" : "Go LIVE";
   $("mode").textContent = live ? "LIVE: REAL ORDERS" : "PAPER";
   document.body.classList.toggle("live", live);
-  showAlert(state.error || state.message);
+  showAlert(state.warning || state.error || state.notice || state.message);
+  const trouble = Boolean(state.warning || state.error);
+  document.title = `${trouble ? "⚠ " : ""}algo_bot · Nifty ORB`;
+  $("alert").classList.toggle("danger", Boolean(state.warning));
+
+  $("login").hidden = state.logged_in;
+  $("checked").textContent = state.checked ? `Last checked ${clock(state.checked)} IST` : "";
+  $("conditions").replaceChildren(...state.conditions.map((c) => {
+    const item = document.createElement("li");
+    item.textContent = `${c.ok ? "✔" : "✖"} ${c.label}${c.detail ? ` (${c.detail})` : ""}`;
+    item.className = c.ok ? "up" : "muted";
+    return item;
+  }));
+  $("strike").textContent = state.atm
+    ? `ATM strike ${state.atm}. A buy signal uses ${state.atm} CE, a sell signal ${state.atm} PE.` +
+      (trade ? ` Your trade: ${trade.strike} ${trade.type}.` : "")
+    : "The strike appears once the NIFTY price is known.";
 
   if (!formLoaded) {
     for (const [name, value] of Object.entries(state.settings)) form.elements[name].value = value;
@@ -97,7 +113,7 @@ function tuneRow(name, row) {
   const tr = document.createElement("tr");
   const stop = { range: "Other side", middle: "Middle" }[s.stop_type] ?? `${s.stop_points} points`;
   tr.append(cell(name), cell(s.range_minutes), cell(s.buffer_percent), cell(stop),
-    cell(`1:${s.target_ratio}`), cell(s.exit_time),
+    cell(s.exit_time),
     cell(row.train.trades), cell(money(row.train.points), tone(row.train.points)),
     cell(row.test.trades), cell(money(row.test.points), tone(row.test.points)));
   return tr;
@@ -138,7 +154,7 @@ function draw() {
   if (box) lines.push(["Buy line", box.buy, "#22c7a9"], ["Sell line", box.sell, "#ff6b6b"]);
   if (trade) {
     lines.push(["Entry", trade.entry, "#e8ecf6"], ["Stop", trade.stop, "#ff9f43"],
-      [`Target 1:${trade.ratio ?? 3}`, trade.target, "#c792ea"]);
+      ["Target 1:3", trade.target, "#c792ea"]);
   }
   const values = [...candles.flatMap((c) => [c[2], c[3]]), ...lines.map((l) => l[1])];
   const high = Math.max(...values);
@@ -187,11 +203,13 @@ function draw() {
   }
 }
 
-$("live").addEventListener("change", async () => {
-  const wanted = $("live").checked ? "live" : "paper";
-  $("live").checked = !$("live").checked; // stays as it was until the app agrees
+$("live").addEventListener("click", async () => {
+  // The button changes only after the app agrees.
+  const wanted = document.body.classList.contains("live") ? "paper" : "live";
   if (wanted === "live" && !window.confirm(
-    "Switch to LIVE trading? The bot will place REAL orders with real money in your FYERS account.")) {
+    "Switch to LIVE trading? The bot will place REAL orders with real money in your FYERS account. " +
+    "Each trade has a fixed stop-loss and 1:3 target on the Nifty index. The bot watches them itself, " +
+    "so it must stay running: no stop order rests at the exchange.")) {
     return;
   }
   try {
@@ -222,9 +240,10 @@ $("tune").addEventListener("click", async () => {
 
 $("apply").addEventListener("click", async () => {
   const best = state.tune.result.recommended;
-  if (!window.confirm("Replace your range, buffer, stop, target and exit time with the recommended ones?")) return;
+  if (!window.confirm("Replace your range, buffer, stop and exit time with the recommended ones?")) return;
   // Lots and expiry stay as they are.
-  const settings = { ...best, lots: state.settings.lots, expiry: state.settings.expiry };
+  const settings = { ...best, lots: state.settings.lots, expiry: state.settings.expiry,
+    max_loss: state.settings.max_loss };
   try {
     await post("/api/settings", settings);
     formLoaded = false; // show the new values in the form
@@ -252,6 +271,23 @@ async function refresh() {
     $("alert").textContent = "The bot is not running. Restart it with: python -m algo_bot";
   }
   setTimeout(refresh, 1000);
+}
+const fullscreen = $("fullscreen");
+if (!document.documentElement.requestFullscreen) {
+  fullscreen.hidden = true;
+} else {
+  // A page cannot make the browser window maximize; full screen fills the screen.
+  fullscreen.addEventListener("click", () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen();
+    } else {
+      document.documentElement.requestFullscreen().catch(() =>
+        window.alert("The browser blocked full screen. Press F11 instead."));
+    }
+  });
+  document.addEventListener("fullscreenchange", () => {
+    fullscreen.textContent = document.fullscreenElement ? "Exit full screen" : "Full screen";
+  });
 }
 new ResizeObserver(draw).observe(canvas);
 refresh();

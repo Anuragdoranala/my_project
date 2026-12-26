@@ -4,7 +4,7 @@ import csv
 import tempfile
 import threading
 import time
-from collections import Counter
+from collections import Counter, deque
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from statistics import pstdev
@@ -12,7 +12,7 @@ from statistics import pstdev
 import requests
 from fyers_apiv3 import fyersModel
 
-from cache import CandleCache
+from fyers_cache import CandleCache
 
 IST = timezone(timedelta(hours=5, minutes=30))
 SYMBOL_URL = "https://public.fyers.in/sym_details/{}_CM.csv"
@@ -22,6 +22,13 @@ TOKEN_ERRORS = {-8, -15, -16, -17}
 
 # Seconds to wait for FYERS to connect or to send more data.
 TIMEOUT = 15
+
+# The FYERS Standard plan allows 50 requests a minute. Stay below it, and keep
+# some of that back so that an order is never held up by price requests.
+RATE_WINDOW = 60
+READ_LIMIT = 38
+ORDER_LIMIT = 48
+ORDER_METHODS = {"place_order", "cancel_order", "orderbook", "positions"}
 
 # Index members change a few times a year; edit these lists when they do.
 NIFTY50 = """ADANIENT ADANIPORTS APOLLOHOSP ASIANPAINT AXISBANK BAJAJ-AUTO BAJFINANCE
@@ -86,6 +93,7 @@ class Market:
         self.lock = threading.Lock()
         self.symbol_lock = threading.Lock()
         self.last_call = 0.0
+        self.recent: deque[float] = deque()  # times of the calls in the last minute
         self.master: dict[str, dict[str, dict]] = {}
         self.daily_cache: dict[str, tuple[float, list]] = {}
         # The SDK sends its requests through client.service.session.
@@ -105,23 +113,48 @@ class Market:
         return cls(client, CandleCache(Path(__file__).with_name("market_cache.db")))
 
     def _call(self, method: str, data: dict | None) -> dict:
-        with self.lock:
-            # FYERS limits request rates.
-            time.sleep(max(0.0, self.last_call + 0.15 - time.monotonic()))
-            self.session.failed = False
-            try:
-                call = getattr(self.client, method)
-                # A few SDK methods, such as positions(), take no data.
-                response = call() if data is None else call(data=data)
-            finally:
-                self.last_call = time.monotonic()
-            if self.session.failed:
-                raise ConnectionError("Could not reach FYERS.")
+        limit = ORDER_LIMIT if method in ORDER_METHODS else READ_LIMIT
+        while True:
+            with self.lock:
+                wait = self._wait_time(limit)
+                if wait <= 0:
+                    response = self._send(method, data)
+                    break
+            # Waiting without the lock lets an order go ahead of a price request.
+            time.sleep(wait)
         if isinstance(response, dict) and response.get("code") in TOKEN_ERRORS:
             raise SessionExpired("Your FYERS login expired. Log in again.")
         if not isinstance(response, dict) or response.get("s") not in ("ok", "no_data"):
             message = response.get("message") if isinstance(response, dict) else None
+            if "requests/minute" in str(message):
+                # Something else used the allowance: pause price requests.
+                with self.lock:
+                    self.recent.extend([time.monotonic()] * READ_LIMIT)
             raise ValueError(f"FYERS: {message or 'unexpected response'}")
+        return response
+
+    def _wait_time(self, limit: int) -> float:
+        """Seconds until another request fits under `limit` for the last minute."""
+        now = time.monotonic()
+        while self.recent and self.recent[0] <= now - RATE_WINDOW:
+            self.recent.popleft()
+        if len(self.recent) < limit:
+            return 0.0
+        return self.recent[len(self.recent) - limit] + RATE_WINDOW - now
+
+    def _send(self, method: str, data: dict | None):
+        # Spaced out, so that there are never many requests in one second.
+        time.sleep(max(0.0, self.last_call + 0.15 - time.monotonic()))
+        self.session.failed = False
+        try:
+            call = getattr(self.client, method)
+            # A few SDK methods, such as positions(), take no data.
+            response = call() if data is None else call(data=data)
+        finally:
+            self.last_call = time.monotonic()
+            self.recent.append(self.last_call)
+        if self.session.failed:
+            raise ConnectionError("Could not reach FYERS.")
         return response
 
     def symbols(self, exchange: str) -> dict[str, dict]:
